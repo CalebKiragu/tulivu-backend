@@ -43,3 +43,22 @@ infra/
 3. Bootstrap AWS resources (OIDC, IAM roles/users, ECR repo, SSM path permissions, backup bucket alignment).
 4. Create host env files from examples (0600), seed SSM, install secrets sync timer.
 5. Run cutover in a maintenance window with rollback command ready.
+
+## Dev environment (dev branch / staging)
+
+Target when provisioned:
+- **API host:** `dev-api.tulivu.app` (DNS A/AAAA to same or dev host)
+- **Branch:** `dev` in `tulivu-backend` triggers CI; deploys to `dev` when `DEPLOY_ENABLED=true` and dev host/infra ready
+- **SSM prefix:** `/tulivu/dev/<KEY>`
+- **Compose:** `compose.dev.yml` (project `tulivu-dev`, container `tulivu-dev-api`, localhost `127.0.0.1:8788->8787`)
+- **DB:** separate role/DB in shared Postgres (e.g. `tulivu_dev`) or separate Postgres instance
+- **Caddy:** uncomment dev host block in `infra/caddy/Caddyfile` and reload Caddy
+
+### Provision dev (order)
+1. Create dev DB/user and set `DATABASE_URL` in `/tulivu/dev/DATABASE_URL` (SSM) and host env as needed.
+2. Create `infra/.env.dev` from `.env.dev.example` on host (0600).
+3. Add dev DNS record (DNS-only for first ACME issuance).
+4. Uncomment/enable dev Caddy host, reload: `docker exec tulivu-caddy caddy reload --config /etc/caddy/Caddyfile`.
+5. Seed SSM `/tulivu/dev/*` secrets and run `./scripts/ssm-sync.sh dev`.
+6. Deploy: `./scripts/deploy.sh dev sha-<commit>` (or let CI deploy on `dev` push with `DEPLOY_ENABLED=true`).
+7. Enable dev in secrets-sync timer (uncomment dev ExecStart) once stable.
