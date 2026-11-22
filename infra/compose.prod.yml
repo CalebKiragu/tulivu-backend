@@ -1,0 +1,48 @@
+# Production app stack (API only). Shared infra is in compose.yml.
+# Project: tulivu-prod
+# Usage: docker compose -p tulivu-prod -f compose.prod.yml --env-file .env.prod up -d
+name: tulivu-prod
+
+services:
+  api:
+    image: ${ECR_REGISTRY}/tulivu-backend:${IMAGE_TAG:-prod}
+    container_name: tulivu-prod-api
+    restart: unless-stopped
+    init: true
+    env_file:
+      - .env.prod
+    environment:
+      NODE_ENV: production
+      PORT: 8787
+      HOST: 0.0.0.0
+    ports:
+      - "127.0.0.1:8787:8787"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 40s
+    read_only: true
+    tmpfs:
+      - /tmp:rw,size=256m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 256
+    mem_limit: 768m
+    cpus: "1.0"
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    networks:
+      - tulivu
+
+networks:
+  tulivu:
+    external: true
+    name: tulivu

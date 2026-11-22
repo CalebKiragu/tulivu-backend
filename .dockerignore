@@ -1,0 +1,15 @@
+node_modules
+**/node_modules
+**/dist
+**/.pnpm-store
+.git
+.github
+infra
+var
+*.log
+tmp
+.env
+.env.*
+!.env.example
+coverage
+.DS_Store

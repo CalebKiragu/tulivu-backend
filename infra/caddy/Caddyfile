@@ -1,0 +1,37 @@
+{
+	email {$ACME_EMAIL:calebdavidbusiness@gmail.com}
+}
+
+{$API_HOST:api.tulivu.app} {
+	encode zstd gzip
+
+	reverse_proxy {$API_UPSTREAM:tulivu-prod-api:8787}
+
+	header {
+		-Server
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		X-Frame-Options "DENY"
+	}
+
+	log {
+		output file /data/access.log {
+			roll_size 20mb
+			roll_keep 10
+		}
+	}
+}
+
+# Optional dev API host (enable when dev environment is provisioned)
+# {$DEV_API_HOST:dev-api.tulivu.app} {
+# 	encode zstd gzip
+# 	reverse_proxy tulivu-dev-api:8787
+# 	header {
+# 		-Server
+# 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+# 		X-Content-Type-Options "nosniff"
+# 		Referrer-Policy "strict-origin-when-cross-origin"
+# 		X-Frame-Options "DENY"
+# 	}
+# }

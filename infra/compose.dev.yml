@@ -1,0 +1,48 @@
+# Dev/staging app stack (API only). Optional until dev environment is provisioned.
+# Project: tulivu-dev
+# Usage: docker compose -p tulivu-dev -f compose.dev.yml --env-file .env.dev up -d
+name: tulivu-dev
+
+services:
+  api:
+    image: ${ECR_REGISTRY}/tulivu-backend:${IMAGE_TAG:-dev}
+    container_name: tulivu-dev-api
+    restart: unless-stopped
+    init: true
+    env_file:
+      - .env.dev
+    environment:
+      NODE_ENV: production
+      PORT: 8787
+      HOST: 0.0.0.0
+    ports:
+      - "127.0.0.1:8788:8787"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 40s
+    read_only: true
+    tmpfs:
+      - /tmp:rw,size=256m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 256
+    mem_limit: 512m
+    cpus: "0.75"
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    networks:
+      - tulivu
+
+networks:
+  tulivu:
+    external: true
+    name: tulivu

@@ -1,0 +1,83 @@
+name: Deploy
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+    branches: [dev, main]
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.18.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: Install
+        run: pnpm install --frozen-lockfile --prod=false
+      - name: Typecheck
+        run: pnpm typecheck
+      - name: Test
+        run: pnpm test
+
+  build-push:
+    needs: build-test
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    outputs:
+      env: ${{ steps.meta.outputs.env }}
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve deploy metadata
+        id: meta
+        run: |
+          if [ "${GITHUB_REF_NAME}" = "main" ]; then echo "env=prod" >> "$GITHUB_OUTPUT"; else echo "env=dev" >> "$GITHUB_OUTPUT"; fi
+          echo "tag=sha-${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ steps.meta.outputs.env == 'prod' && vars.AWS_ROLE_ARN_PROD || vars.AWS_ROLE_ARN_DEV }}
+          aws-region: ${{ vars.AWS_REGION || 'us-west-2' }}
+      - name: Login to ECR
+        uses: aws-actions/amazon-ecr-login@v2
+      - name: Build and push image
+        env:
+          ECR_REGISTRY: ${{ vars.ECR_REGISTRY }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          ENV_TAG: ${{ steps.meta.outputs.env }}
+        run: |
+          IMAGE="$ECR_REGISTRY/tulivu-backend"
+          docker build --build-arg GIT_SHA="$GITHUB_SHA" -t "$IMAGE:$TAG" -t "$IMAGE:$ENV_TAG" .
+          docker push "$IMAGE:$TAG"
+          docker push "$IMAGE:$ENV_TAG"
+
+  deploy:
+    needs: build-push
+    if: github.event_name == 'push' && vars.DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    environment: ${{ needs.build-push.outputs.env }}
+    steps:
+      - name: Deploy over SSH
+        uses: appleboy/ssh-action@v1.2.2
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER || 'ubuntu' }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          script: |
+            set -Eeuo pipefail
+            cd /opt/tulivu/infra
+            ./scripts/deploy.sh ${{ needs.build-push.outputs.env }} ${{ needs.build-push.outputs.tag }}

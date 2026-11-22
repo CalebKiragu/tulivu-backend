@@ -1,0 +1,75 @@
+# Shared infrastructure stack (Postgres + Caddy).
+# Project: tulivu-infra
+# Usage: docker compose -p tulivu-infra -f compose.yml --env-file .env up -d
+name: tulivu-infra
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: tulivu-postgres
+    restart: unless-stopped
+    init: true
+    env_file:
+      - .env
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-postgres}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD required}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./init-db:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    networks:
+      - tulivu
+    # Do NOT publish Postgres port in production. Use a temporary tunnel if needed.
+    # ports:
+    #   - "127.0.0.1:5432:5432"
+    shm_size: 128mb
+    mem_limit: 768m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: tulivu-caddy
+    restart: unless-stopped
+    init: true
+    env_file:
+      - .env
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - tulivu
+    mem_limit: 256m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+volumes:
+  postgres_data:
+    name: tulivu_postgres_data
+  caddy_data:
+    name: tulivu_caddy_data
+  caddy_config:
+    name: tulivu_caddy_config
+
+networks:
+  tulivu:
+    name: tulivu
+    external: false
