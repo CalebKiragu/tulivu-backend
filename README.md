@@ -31,10 +31,16 @@ pnpm test
 `packages/shared` and `packages/ad-platforms` are currently vendored copies from the monorepo split.
 Target state (Decision #3): consume `tulivu-packages` via git submodule (pinned ref) or versioned package.
 
+## Branch / environment mapping
+- `main` → production (`api.tulivu.app`, ECR tag `prod`/`sha-*`, deploy target `prod`)
+- `dev` → development/staging (`dev-api.tulivu.app` when provisioned, ECR tag `dev`/`sha-*`, deploy target `dev`)
+
+CI workflows in `.github/workflows/` trigger on both `dev` and `main`. Set `DEPLOY_ENABLED=true` only after the target environment host/infra is ready.
+
 ## Production deployment (target state)
 See `infra/README.md` and workspace `docs/REPO_SPLIT_AND_ALIGNMENT_PLAN.md`.
 
-- **CI/CD:** GitHub Actions + OIDC, build immutable `sha-*` image, push to ECR, deploy via SSH + `infra/scripts/deploy.sh`.
+- **CI/CD:** GitHub Actions + OIDC, build immutable `sha-*` image, push to ECR, deploy via SSH + `infra/scripts/deploy.sh <dev|prod> <sha-...>`.
 - **Secrets:** SSM Parameter Store `/<tulivu>/<env>/<KEY>`; host sync timer merges managed block into `.env.<env>` and recreates `api` only on change.
 - **Runtime:** Docker Compose (shared infra: Postgres/Caddy, per-env app stack), Caddy TLS, health-gated rollout, rollback to prior `sha-*`.
 - **Frontend:** separate `tulivu-web` repo deployed to Amplify; backend CORS/cookies/OAuth redirect configured for split origins.
