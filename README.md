@@ -8,6 +8,7 @@ Tulivu API/backend (Fastify + Drizzle + Postgres/PGlite), deployed on AWS Lights
 
 ## Local dev
 ```bash
+git submodule update --init --recursive
 pnpm install
 cp .env.example .env
 # set SESSION_SECRET for production-like runs; optional for local dev
@@ -28,8 +29,11 @@ pnpm test
 - Production target state: additive/expand-contract migrations run before container swap via deploy script.
 
 ## Shared packages
-`packages/shared` and `packages/ad-platforms` are currently vendored copies from the monorepo split.
-Target state (Decision #3): consume `tulivu-packages` via git submodule (pinned ref) or versioned package.
+`packages/` is a git submodule pointing to [`tulivu-packages`](https://github.com/CalebKiragu/tulivu-packages.git) (`shared`, `ad-platforms`). Pin updates by advancing the submodule ref in a PR.
+
+```bash
+git submodule update --init --recursive
+```
 
 ## Branch / environment mapping
 - `main` → production (`api.tulivu.app`, ECR tag `prod`/`sha-*`, deploy target `prod`)
