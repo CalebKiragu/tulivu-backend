@@ -52,6 +52,7 @@ services:
       - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
+      - ${WWW_ROOT:-/home/ubuntu/www}:/srv/www:ro
     networks:
       - tulivu
     mem_limit: 256m
