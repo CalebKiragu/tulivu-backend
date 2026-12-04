@@ -1,5 +1,5 @@
 import path from "node:path";
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle as drizzlePglite } from "drizzle-orm/pglite";
@@ -22,16 +22,31 @@ const migrationsFolder = fileURLToPath(new URL("../../drizzle", import.meta.url)
 
 export async function createDatabase(config: AppConfig): Promise<DbHandle> {
   if (config.databaseUrl) {
+    const databaseUrl = new URL(config.databaseUrl);
+    const usesRds = databaseUrl.hostname.endsWith(".rds.amazonaws.com");
+    const caPath = process.env.PGSSLROOTCERT;
+    if (usesRds && !caPath) throw new Error("PGSSLROOTCERT is required for an RDS database.");
+    if (usesRds) {
+      // pg connection-string SSL arguments replace the explicit CA configuration.
+      for (const key of ["sslmode", "sslcert", "sslkey", "sslrootcert", "ssl", "sslnegotiation"]) {
+        databaseUrl.searchParams.delete(key);
+      }
+    }
     const pool = new Pool({
-      connectionString: config.databaseUrl,
+      connectionString: databaseUrl.toString(),
       max: config.isProduction ? 10 : 5,
       idleTimeoutMillis: 30_000,
       connectionTimeoutMillis: 10_000,
-      ssl: process.env.PGSSL === "true" ? { rejectUnauthorized: false } : undefined,
+      ssl: caPath ? { ca: await readFile(caPath, "utf8"), rejectUnauthorized: true } : undefined,
     });
     const db = drizzlePg(pool, { schema });
-    await pool.query("select 1");
-    await migratePg(db, { migrationsFolder });
+    try {
+      await pool.query("select 1");
+      await migratePg(db, { migrationsFolder });
+    } catch (error) {
+      await pool.end();
+      throw error;
+    }
     return { db, kind: "postgres", close: async () => pool.end() };
   }
 

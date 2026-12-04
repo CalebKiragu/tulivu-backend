@@ -5,6 +5,7 @@ on:
     branches: [dev, main]
   pull_request:
     branches: [dev, main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -37,8 +38,9 @@ jobs:
 
   build-push:
     needs: build-test
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main')
+    if: vars.ECR_REGISTRY != '' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
+    environment: ${{ github.ref_name == 'main' && 'prod' || 'dev' }}
     outputs:
       env: ${{ steps.meta.outputs.env }}
       tag: ${{ steps.meta.outputs.tag }}
@@ -54,7 +56,7 @@ jobs:
       - name: Configure AWS credentials (OIDC)
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: ${{ steps.meta.outputs.env == 'prod' && vars.AWS_ROLE_ARN_PROD || vars.AWS_ROLE_ARN_DEV }}
+          role-to-assume: ${{ vars.AWS_ROLE_ARN_DEPLOY }}
           aws-region: ${{ vars.AWS_REGION || 'us-west-2' }}
       - name: Login to ECR
         uses: aws-actions/amazon-ecr-login@v2
@@ -71,16 +73,26 @@ jobs:
 
   deploy:
     needs: build-push
-    if: github.event_name == 'push' && vars.DEPLOY_ENABLED == 'true'
+    if: vars.DEPLOY_ENABLED == 'true'
     runs-on: ubuntu-latest
     environment: ${{ needs.build-push.outputs.env }}
     steps:
+      - name: Check SSH host fingerprint
+        env:
+          DEPLOY_SSH_FINGERPRINT: ${{ vars.DEPLOY_SSH_FINGERPRINT }}
+        run: |
+          [[ "$DEPLOY_SSH_FINGERPRINT" == SHA256:* ]] || {
+            echo "::error::Set DEPLOY_SSH_FINGERPRINT to the verified Lightsail SSH fingerprint"
+            exit 1
+          }
+
       - name: Deploy over SSH
         uses: appleboy/ssh-action@v1.2.2
         with:
           host: ${{ secrets.DEPLOY_HOST }}
           username: ${{ secrets.DEPLOY_USER || 'ubuntu' }}
           key: ${{ secrets.DEPLOY_SSH_KEY }}
+          fingerprint: ${{ vars.DEPLOY_SSH_FINGERPRINT }}
           script: |
             set -Eeuo pipefail
             cd /opt/tulivu/infra

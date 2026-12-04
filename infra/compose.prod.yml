@@ -15,6 +15,11 @@ services:
       NODE_ENV: production
       PORT: 8787
       HOST: 0.0.0.0
+      ASSETS_DIR: /opt/tulivu-assets
+      PGSSLROOTCERT: /etc/tulivu/rds-global-bundle.pem
+    volumes:
+      - ./certs/rds-global-bundle.pem:/etc/tulivu/rds-global-bundle.pem:ro
+      - tulivu_prod_assets:/opt/tulivu-assets
     ports:
       - "127.0.0.1:8787:8787"
     healthcheck:
@@ -41,6 +46,9 @@ services:
         max-file: "5"
     networks:
       - tulivu
+
+volumes:
+  tulivu_prod_assets:
 
 networks:
   tulivu:

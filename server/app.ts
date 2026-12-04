@@ -34,7 +34,7 @@ import {
 } from "@tulivu/shared";
 import { PLATFORM_SPECS, validateCopyAgainstChannels } from "@tulivu/ad-platforms";
 import { publicConfig, type AppConfig } from "./config.js";
-import type { Database } from "./db/client.js";
+import { checkDatabase, type Database } from "./db/client.js";
 import {
   artifacts,
   businesses,
@@ -277,6 +277,8 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
     "/api/config",
     "/api/auth/register",
     "/api/auth/login",
+    "/api/auth/google",
+    "/api/auth/google/callback",
   ]);
 
   await app.register(async (api) => {
@@ -316,13 +318,17 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
       }
     });
 
-    api.get("/health", async () => ({
-      ok: true,
-      service: "tulivu",
-      mode: config.adapterMode,
-      persistence: config.databaseUrl ? "postgres" : "pglite",
-      time: new Date().toISOString(),
-    }));
+    api.get("/health", async (_request, reply) => {
+      const ok = await checkDatabase(db);
+      return reply.code(ok ? 200 : 503).send({
+        ok,
+        service: "tulivu",
+        mode: config.adapterMode,
+        persistence: config.databaseUrl ? "postgres" : "pglite",
+        revision: process.env.GIT_SHA ?? "unknown",
+        time: new Date().toISOString(),
+      });
+    });
 
     api.get("/config", async () => ({
       config: publicConfig(config),
@@ -385,7 +391,6 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
         response_type: "code",
         scope: "openid email profile",
         state,
-        access_type: "offline",
         prompt: "select_account",
       });
       reply.redirect(`https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`);
@@ -425,12 +430,18 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
         headers: { authorization: `Bearer ${tokenData.access_token}` },
       });
       if (!userRes.ok) throw new AuthError("Failed to fetch Google profile.", "oauth_profile_error", 502);
-      const profile = (await userRes.json()) as { sub: string; email: string; name?: string };
+      const profile = z
+        .object({ sub: z.string().min(1), email: z.string().email(), email_verified: z.literal(true), name: z.string().optional() })
+        .safeParse(await userRes.json());
+      if (!profile.success) {
+        throw new AuthError("Google sign-in requires a verified email address.", "oauth_unverified_email", 403);
+      }
+      const { sub, email, name } = profile.data;
 
       const auth = await loginOrCreateGoogleAccount(context.db, {
-        email: profile.email,
-        displayName: profile.name ?? profile.email.split("@")[0] ?? "User",
-        googleSubject: profile.sub,
+        email,
+        displayName: name ?? email.split("@")[0] ?? "User",
+        googleSubject: sub,
       });
 
       request.session.set("userId", auth.userId);
@@ -993,6 +1004,9 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
     });
 
     api.post("/demo/reset", async (request) => {
+      if (config.authMode !== "demo" || request.authContext) {
+        throw new AuthError("Only anonymous demo workspaces can be reset.", "demo_reset_forbidden", 403);
+      }
       parse(resetDemoSchema, request.body);
       await db.delete(users).where(eq(users.id, request.ownerId));
       seededOwners.delete(request.ownerId);

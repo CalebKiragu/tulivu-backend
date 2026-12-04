@@ -31,6 +31,16 @@ describe("authentication acceptance", () => {
     expect(bodyOf<{ error: { code: string } }>(response).error.code).toBe("unauthorized");
   });
 
+  it("lets signed-out users reach the Google sign-in entry points", async () => {
+    const start = await anonymous.get("/api/auth/google");
+    expect(start.statusCode).toBe(503);
+    expect(bodyOf<{ error: { code: string } }>(start).error.code).toBe("not_configured");
+
+    const callback = await anonymous.get("/api/auth/google/callback");
+    expect(callback.statusCode).toBe(400);
+    expect(bodyOf<{ error: { code: string } }>(callback).error.code).toBe("oauth_invalid");
+  });
+
   it("registers an owner, keeps a session and exposes the active organization", async () => {
     const owner = new SessionClient(harness.app);
     const registered = await owner.post("/api/auth/register", {
@@ -48,6 +58,10 @@ describe("authentication acceptance", () => {
     const me = await owner.get("/api/auth/me");
     expect(me.statusCode).toBe(200);
     expect(bodyOf<AuthPayload>(me).auth.user.email).toBe("owner@example.com");
+
+    const reset = await owner.post("/api/demo/reset");
+    expect(reset.statusCode).toBe(403);
+    expect((await owner.get("/api/auth/me")).statusCode).toBe(200);
     expect(bodyOf<AuthPayload>(me).auth.organization.name).toBe("Ada Wellness");
   });
 

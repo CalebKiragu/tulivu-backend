@@ -27,11 +27,12 @@ done
 
 : "${AWS_REGION:=us-west-2}"
 PREFIX="/tulivu/${ENV_NAME}/"
+: "${AWS_PROFILE:?Set AWS_PROFILE to the confirmed named AWS CLI profile.}"
 
 if [[ -n "$DELETE_KEY" ]]; then
   [[ "$DELETE_KEY" =~ ^[A-Z_][A-Z0-9_]*$ ]] || { echo "invalid key" >&2; exit 2; }
   if [[ "$DRY_RUN" == "1" ]]; then echo "[dry-run] delete ${PREFIX}${DELETE_KEY}"; exit 0; fi
-  aws ssm delete-parameter --name "${PREFIX}${DELETE_KEY}" --region "$AWS_REGION"
+  aws ssm delete-parameter --name "${PREFIX}${DELETE_KEY}" --region "$AWS_REGION" --profile "$AWS_PROFILE"
   echo "deleted ${PREFIX}${DELETE_KEY}"
   exit 0
 fi
@@ -64,6 +65,6 @@ for k, v in items:
         continue
     # Pass value via file descriptor/env to avoid argv exposure in process list where possible.
     payload = json.dumps({'Name': name, 'Value': v, 'Type': 'SecureString', 'Overwrite': True, 'Tier': 'Standard'})
-    subprocess.run(['aws','ssm','put-parameter','--cli-input-json', payload, '--region', region], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run(['aws','ssm','put-parameter','--cli-input-json', 'file:///dev/stdin', '--region', region, '--profile', os.environ['AWS_PROFILE']], input=payload, text=True, check=True, stdout=subprocess.DEVNULL)
     print(f'put {name}')
 PY

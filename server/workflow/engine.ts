@@ -15,6 +15,7 @@ import type { StageDeps } from "./stage-context.js";
 import { createStageContext, loadArtifactMap } from "./stage-context.js";
 import { STAGE_RUNNERS } from "./stages.js";
 import { emitWorkflowEvent, recordAudit } from "../services/audit.js";
+import { createWorkflowAlertSender } from "../services/workflow-alerts.js";
 
 export class WorkflowError extends Error {
   readonly code: string;
@@ -55,6 +56,7 @@ function errorMessage(error: unknown): string {
 }
 
 export function createWorkflowEngine(deps: StageDeps, options: WorkflowEngineOptions = {}): WorkflowEngine {
+  const sendAlert = createWorkflowAlertSender(deps.config.sesAlerts);
   const failOnce = new Set<StageName>(options.failStageOnce ? [options.failStageOnce] : []);
   const runningJobs = new Map<string, Promise<void>>();
 
@@ -220,6 +222,7 @@ export function createWorkflowEngine(deps: StageDeps, options: WorkflowEngineOpt
           actorId: "tulivu",
           metadata: { stage, error: message },
         });
+        await sendAlert({ campaignId: campaign.id, runId: run.id, reason: "failed" });
         return;
       }
 
@@ -319,73 +322,76 @@ export function createWorkflowEngine(deps: StageDeps, options: WorkflowEngineOpt
 
   return {
     async startRun(campaignId, ownerId, startOptions) {
-      const { db } = deps;
-      const [campaign] = await db
-        .select()
-        .from(campaigns)
-        .where(and(eq(campaigns.id, campaignId), eq(campaigns.ownerId, ownerId)))
-        .limit(1);
-      if (!campaign) throw new WorkflowError("Campaign not found for this workspace.", "not_found", 404);
-      if (campaign.status === "running" || campaign.status === "executing") {
-        throw new WorkflowError("This campaign already has an active run.", "run_active", 409);
-      }
-      const [active] = await db
-        .select({ id: workflowRuns.id })
-        .from(workflowRuns)
-        .where(and(eq(workflowRuns.campaignId, campaignId), eq(workflowRuns.status, "running")))
-        .limit(1);
-      if (active) throw new WorkflowError("This campaign already has an active run.", "run_active", 409);
+      const runId = await deps.db.transaction(async (db) => {
+        const [campaign] = await db
+          .select()
+          .from(campaigns)
+          .where(and(eq(campaigns.id, campaignId), eq(campaigns.ownerId, ownerId)))
+          .limit(1)
+          .for("update");
+        if (!campaign) throw new WorkflowError("Campaign not found for this workspace.", "not_found", 404);
+        if (campaign.status === "running" || campaign.status === "executing") {
+          throw new WorkflowError("This campaign already has an active run.", "run_active", 409);
+        }
+        const [active] = await db
+          .select({ id: workflowRuns.id })
+          .from(workflowRuns)
+          .where(and(eq(workflowRuns.campaignId, campaignId), eq(workflowRuns.status, "running")))
+          .limit(1);
+        if (active) throw new WorkflowError("This campaign already has an active run.", "run_active", 409);
 
-      const info = deps.providers.info();
-      const runId = randomUUID();
-      // A run produces one coherent package version. All artifacts written by
-      // the stages belong to this version; edits bump it again explicitly.
-      await db
-        .update(campaigns)
-        .set({
-          status: "running",
-          currentVersion: campaign.currentVersion + 1,
-          updatedAt: new Date(),
-        })
-        .where(eq(campaigns.id, campaignId));
-      await db.insert(workflowRuns).values({
-        id: runId,
-        campaignId,
-        ownerId,
-        status: "running",
-        currentStage: STAGE_NAMES[0],
-        providerId: info.providerId,
-        modelId: info.modelId,
-      });
-      await db.insert(workflowStageRuns).values(
-        STAGE_NAMES.map((stage) => ({
-          id: randomUUID(),
-          workflowRunId: runId,
+        const info = deps.providers.info();
+        const runId = randomUUID();
+        // A run produces one coherent package version. All artifacts written by
+        // the stages belong to this version; edits bump it again explicitly.
+        await db
+          .update(campaigns)
+          .set({
+            status: "running",
+            currentVersion: campaign.currentVersion + 1,
+            updatedAt: new Date(),
+          })
+          .where(eq(campaigns.id, campaignId));
+        await db.insert(workflowRuns).values({
+          id: runId,
           campaignId,
-          stageName: stage,
-          status: "pending" as const,
-        })),
-      );
-      await emitWorkflowEvent(db, {
-        runId,
-        campaignId,
-        ownerId,
-        type: "run.started",
-        payload: {
-          provider: info.providerId,
-          model: info.modelId,
-          mode: info.mode,
-          note: info.mode === "mock" ? "Deterministic demo model. No API key used." : "Configured live model.",
-        },
-      });
-      await recordAudit(db, {
-        ownerId,
-        campaignId,
-        runId,
-        eventType: "run.started",
-        actorType: "agent",
-        actorId: "tulivu",
-        metadata: { provider: info.providerId, model: info.modelId },
+          ownerId,
+          status: "running",
+          currentStage: STAGE_NAMES[0],
+          providerId: info.providerId,
+          modelId: info.modelId,
+        });
+        await db.insert(workflowStageRuns).values(
+          STAGE_NAMES.map((stage) => ({
+            id: randomUUID(),
+            workflowRunId: runId,
+            campaignId,
+            stageName: stage,
+            status: "pending" as const,
+          })),
+        );
+        await emitWorkflowEvent(db, {
+          runId,
+          campaignId,
+          ownerId,
+          type: "run.started",
+          payload: {
+            provider: info.providerId,
+            model: info.modelId,
+            mode: info.mode,
+            note: info.mode === "mock" ? "Deterministic demo model. No API key used." : "Configured live model.",
+          },
+        });
+        await recordAudit(db, {
+          ownerId,
+          campaignId,
+          runId,
+          eventType: "run.started",
+          actorType: "agent",
+          actorId: "tulivu",
+          metadata: { provider: info.providerId, model: info.modelId },
+        });
+        return runId;
       });
 
       const job = executeRun(runId)
@@ -402,71 +408,74 @@ export function createWorkflowEngine(deps: StageDeps, options: WorkflowEngineOpt
     },
 
     async startQualityReview(campaignId, ownerId, reviewOptions) {
-      const { db } = deps;
-      const [campaign] = await db
-        .select()
-        .from(campaigns)
-        .where(and(eq(campaigns.id, campaignId), eq(campaigns.ownerId, ownerId)))
-        .limit(1);
-      if (!campaign) throw new WorkflowError("Campaign not found for this workspace.", "not_found", 404);
-      if (campaign.status === "running" || campaign.status === "executing") {
-        throw new WorkflowError("Wait for the active operation to finish before re-running quality review.", "busy", 409);
-      }
-      const [artifact] = await db
-        .select({ id: artifacts.id })
-        .from(artifacts)
-        .where(eq(artifacts.campaignId, campaignId))
-        .limit(1);
-      if (!artifact) {
-        throw new WorkflowError("Run the campaign workflow before requesting a quality review.", "no_artifacts", 409);
-      }
-      const [active] = await db
-        .select({ id: workflowRuns.id })
-        .from(workflowRuns)
-        .where(and(eq(workflowRuns.campaignId, campaignId), eq(workflowRuns.status, "running")))
-        .limit(1);
-      if (active) throw new WorkflowError("This campaign already has an active run.", "run_active", 409);
+      const runId = await deps.db.transaction(async (db) => {
+        const [campaign] = await db
+          .select()
+          .from(campaigns)
+          .where(and(eq(campaigns.id, campaignId), eq(campaigns.ownerId, ownerId)))
+          .limit(1)
+          .for("update");
+        if (!campaign) throw new WorkflowError("Campaign not found for this workspace.", "not_found", 404);
+        if (campaign.status === "running" || campaign.status === "executing") {
+          throw new WorkflowError("Wait for the active operation to finish before re-running quality review.", "busy", 409);
+        }
+        const [artifact] = await db
+          .select({ id: artifacts.id })
+          .from(artifacts)
+          .where(eq(artifacts.campaignId, campaignId))
+          .limit(1);
+        if (!artifact) {
+          throw new WorkflowError("Run the campaign workflow before requesting a quality review.", "no_artifacts", 409);
+        }
+        const [active] = await db
+          .select({ id: workflowRuns.id })
+          .from(workflowRuns)
+          .where(and(eq(workflowRuns.campaignId, campaignId), eq(workflowRuns.status, "running")))
+          .limit(1);
+        if (active) throw new WorkflowError("This campaign already has an active run.", "run_active", 409);
 
-      const info = deps.providers.info();
-      const runId = randomUUID();
-      await db.insert(workflowRuns).values({
-        id: runId,
-        campaignId,
-        ownerId,
-        status: "running",
-        currentStage: "quality",
-        providerId: info.providerId,
-        modelId: info.modelId,
-      });
-      await db.insert(workflowStageRuns).values({
-        id: randomUUID(),
-        workflowRunId: runId,
-        campaignId,
-        stageName: "quality",
-        status: "pending",
-      });
-      await updateCampaignStatus(db, campaignId, "running");
-      await emitWorkflowEvent(db, {
-        runId,
-        campaignId,
-        ownerId,
-        type: "run.started",
-        payload: {
-          provider: info.providerId,
-          model: info.modelId,
-          mode: info.mode,
-          scope: "quality",
-          note: "Re-running the independent quality review against the current artifacts.",
-        },
-      });
-      await recordAudit(db, {
-        ownerId,
-        campaignId,
-        runId,
-        eventType: "run.started",
-        actorType: "agent",
-        actorId: "tulivu",
-        metadata: { provider: info.providerId, model: info.modelId, scope: "quality" },
+        const info = deps.providers.info();
+        const runId = randomUUID();
+        await db.insert(workflowRuns).values({
+          id: runId,
+          campaignId,
+          ownerId,
+          status: "running",
+          currentStage: "quality",
+          providerId: info.providerId,
+          modelId: info.modelId,
+        });
+        await db.insert(workflowStageRuns).values({
+          id: randomUUID(),
+          workflowRunId: runId,
+          campaignId,
+          stageName: "quality",
+          status: "pending",
+        });
+        await updateCampaignStatus(db, campaignId, "running");
+        await emitWorkflowEvent(db, {
+          runId,
+          campaignId,
+          ownerId,
+          type: "run.started",
+          payload: {
+            provider: info.providerId,
+            model: info.modelId,
+            mode: info.mode,
+            scope: "quality",
+            note: "Re-running the independent quality review against the current artifacts.",
+          },
+        });
+        await recordAudit(db, {
+          ownerId,
+          campaignId,
+          runId,
+          eventType: "run.started",
+          actorType: "agent",
+          actorId: "tulivu",
+          metadata: { provider: info.providerId, model: info.modelId, scope: "quality" },
+        });
+        return runId;
       });
 
       const job = executeRun(runId)
@@ -566,6 +575,7 @@ export function createWorkflowEngine(deps: StageDeps, options: WorkflowEngineOpt
           actorId: "tulivu",
           metadata: { message },
         });
+        await sendAlert({ campaignId: run.campaignId, runId: run.id, reason: "interrupted" });
       }
       return interrupted.length;
     },

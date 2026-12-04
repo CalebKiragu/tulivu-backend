@@ -20,7 +20,6 @@ fi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 INFRA_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 LOCK_FILE="/var/lock/tulivu-env-sync.lock"
-COMPOSE_INFRA=(docker compose -p tulivu-infra -f "$INFRA_DIR/compose.yml" --env-file "$INFRA_DIR/.env")
 if [[ "$ENV_NAME" == "prod" ]]; then
   COMPOSE_APP=(docker compose -p tulivu-prod -f "$INFRA_DIR/compose.prod.yml" --env-file "$INFRA_DIR/.env.prod")
   APP_CONTAINER="tulivu-prod-api"
@@ -51,9 +50,6 @@ fi
 export ECR_REGISTRY IMAGE_TAG
 
 echo "[deploy] env=$ENV_NAME tag=$IMAGE_TAG registry=$ECR_REGISTRY region=$AWS_REGION"
-
-# Ensure shared infra is up.
-"${COMPOSE_INFRA[@]}" up -d
 
 # ECR login (host credentials/profile must allow ECR pull).
 aws ecr get-login-password --region "$AWS_REGION" | docker login --username AWS --password-stdin "$ECR_REGISTRY"

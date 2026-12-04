@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { z } from "zod";
 
 export type TaskProfile =
   | "planning"
@@ -63,6 +64,7 @@ export interface AppConfig {
   authMode: "demo" | "required";
   workflowInline: boolean;
   demoFailExecution: boolean;
+  sesAlerts: { region: string; from: string; to: string; username: string; password: string } | null;
   rateLimitMax: number;
 }
 
@@ -121,6 +123,21 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     ]),
   ) as Record<TaskProfile, string>;
 
+  const sesRegion = env("SES_ALERT_REGION");
+  const sesFrom = env("SES_ALERT_FROM");
+  const sesTo = env("SES_ALERT_TO");
+  const sesUsername = env("SES_SMTP_USERNAME");
+  const sesPassword = env("SES_SMTP_PASSWORD");
+  const sesAlerts = sesRegion || sesFrom || sesTo || sesUsername || sesPassword
+    ? z.object({
+        region: z.string().regex(/^[a-z]{2}-[a-z]+-\d+$/),
+        from: z.string().email(),
+        to: z.string().email(),
+        username: z.string().min(1),
+        password: z.string().min(1),
+      }).parse({ region: sesRegion, from: sesFrom, to: sesTo, username: sesUsername, password: sesPassword })
+    : null;
+
   const config: AppConfig = {
     nodeEnv,
     isProduction: nodeEnv === "production",
@@ -161,12 +178,16 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     authMode,
     workflowInline: boolEnv("WORKFLOW_INLINE", nodeEnv === "test"),
     demoFailExecution: boolEnv("DEMO_FAIL_EXECUTION", false),
+    sesAlerts,
     rateLimitMax: intEnv("RATE_LIMIT_MAX", 120),
     ...overrides,
   };
 
   if (config.authMode !== "demo" && config.authMode !== "required") {
     throw new Error("AUTH_MODE must be 'demo' or 'required'.");
+  }
+  if (config.isProduction && !config.databaseUrl) {
+    throw new Error("DATABASE_URL must be set in production.");
   }
   if (config.isProduction && !env("SESSION_SECRET")) {
     throw new Error("SESSION_SECRET must be set in production. Generate at least 32 random characters.");

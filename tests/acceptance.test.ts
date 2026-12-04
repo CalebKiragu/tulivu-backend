@@ -32,6 +32,17 @@ async function runWorkflow(client: SessionClient, campaignId: string): Promise<v
 }
 
 describe("acceptance: strategy to simulated launch", () => {
+  it("accepts only one concurrent start for a campaign", async () => {
+    const client = new SessionClient(harness.app);
+    const campaignId = await seededCampaign(client);
+    const url = `/api/campaigns/${campaignId}/runs`;
+    const responses = await Promise.all([client.post(url), client.post(url)]);
+
+    expect(responses.map((response) => response.statusCode).sort()).toEqual([202, 409]);
+    const detail = bodyOf<{ campaign: CampaignDetail }>(await client.get(`/api/campaigns/${campaignId}`));
+    expect(detail.campaign.runs).toHaveLength(1);
+  });
+
   it("runs all eight stages and stops at a human approval gate", async () => {
     const client = new SessionClient(harness.app);
     const campaignId = await seededCampaign(client);

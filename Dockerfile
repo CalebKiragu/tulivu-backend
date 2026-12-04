@@ -21,7 +21,7 @@ RUN pnpm install --frozen-lockfile --prod=false
 COPY . .
 
 # Runtime state (if used) must be writable by non-root user.
-RUN mkdir -p /tmp/tulivu/assets && chown -R node:node /app /tmp/tulivu
+RUN mkdir -p /opt/tulivu-assets && chown -R node:node /app /opt/tulivu-assets
 
 EXPOSE 8787
 USER node

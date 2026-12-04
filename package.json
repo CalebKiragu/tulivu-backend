@@ -14,7 +14,9 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "db:generate": "drizzle-kit generate",
-    "demo:reset": "tsx server/cli/reset.ts"
+    "demo:reset": "tsx server/cli/reset.ts",
+    "ads:google-search": "node --import tsx server/cli/google-search.ts",
+    "ads:meta-sales": "node --import tsx server/cli/meta-sales.ts"
   },
   "dependencies": {
     "@electric-sql/pglite": "0.5.11",
@@ -26,6 +28,7 @@
     "@tulivu/shared": "workspace:*",
     "drizzle-orm": "0.45.4",
     "fastify": "5.12.7",
+    "nodemailer": "10.6.3",
     "pg": "8.23.1",
     "tsx": "4.23.15",
     "zod": "3.25.76",
@@ -33,6 +36,7 @@
   },
   "devDependencies": {
     "@types/node": "24.10.1",
+    "@types/nodemailer": "8.0.2",
     "@types/pg": "8.23.1",
     "drizzle-kit": "0.31.11",
     "typescript": "5.9.3",
