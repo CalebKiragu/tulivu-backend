@@ -117,6 +117,7 @@ declare module "@fastify/secure-session" {
     userId: string;
     organizationId: string;
     oauthState?: string;
+    oauthReturnTo?: string;
   }
 }
 
@@ -132,6 +133,17 @@ export class ApiError extends Error {
     this.statusCode = statusCode;
     this.details = details;
   }
+}
+
+function workspaceReturnPath(value: unknown): string {
+  if (typeof value !== "string" || value.length > 1200 || !value.startsWith("/") || value.startsWith("//") || /[\\\u0000-\u001f\u007f]/.test(value)) {
+    return "/app/overview";
+  }
+  const url = new URL(value, "https://workspace.invalid");
+  if (url.origin !== "https://workspace.invalid" || (url.pathname !== "/app" && !url.pathname.startsWith("/app/"))) {
+    return "/app/overview";
+  }
+  return url.pathname + url.search + url.hash;
 }
 
 export interface BuildAppOptions {
@@ -382,6 +394,7 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
       }
       const state = randomBytes(16).toString("hex");
       request.session.set("oauthState", state);
+      request.session.set("oauthReturnTo", workspaceReturnPath((request.query as { returnTo?: unknown }).returnTo));
       const callbackUrl =
         context.config.google.callbackUrl ??
         `${request.protocol}://${request.host}/api/auth/google/callback`;
@@ -404,7 +417,9 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
         throw new AuthError("Google sign-in is not configured.", "not_configured", 503);
       }
       const savedState = request.session.get("oauthState");
+      const returnTo = workspaceReturnPath(request.session.get("oauthReturnTo"));
       request.session.set("oauthState", "");
+      request.session.set("oauthReturnTo", "");
       if (!savedState || savedState !== query.state) {
         throw new AuthError("Invalid OAuth state.", "oauth_state_mismatch", 400);
       }
@@ -449,8 +464,8 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
       request.session.set("ownerId", auth.ownerId);
 
       const target = context.config.frontendUrl
-        ? `${context.config.frontendUrl.replace(/\/$/, "")}/app/overview`
-        : "/app/overview";
+        ? new URL(returnTo, context.config.frontendUrl).href
+        : returnTo;
       reply.redirect(target);
     });
 

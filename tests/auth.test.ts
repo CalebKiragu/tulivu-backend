@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createTestHarness, SessionClient, bodyOf, type TestHarness } from "./helpers/app.js";
 
 interface AuthPayload {
@@ -147,5 +147,41 @@ describe("authentication acceptance", () => {
       startsAt: "2026-11-23T09:00:00+03:00",
     });
     expect(crossTenant.statusCode).toBe(404);
+  });
+});
+
+describe("Google sign-in return location", () => {
+  it("returns to the requested workspace path and rejects external destinations", async () => {
+    const googleHarness = await createTestHarness({
+      authMode: "required",
+      frontendUrl: "https://tulivu.app",
+      google: { clientId: "test-client", clientSecret: "test-secret", callbackUrl: "https://api.tulivu.app/api/auth/google/callback" },
+    });
+    const provider = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      if (String(input) === "https://oauth2.googleapis.com/token") return Response.json({ access_token: "test-token" });
+      if (String(input) === "https://openidconnect.googleapis.com/v1/userinfo") {
+        return Response.json({ sub: "test-sub", email: "google-test@example.com", email_verified: true });
+      }
+      throw new Error("Unexpected provider request");
+    });
+    try {
+      for (const [returnTo, expected] of [
+        ["/app/campaigns/123?tab=creative#assets", "https://tulivu.app/app/campaigns/123?tab=creative#assets"],
+        ["//example.com/app", "https://tulivu.app/app/overview"],
+        ["/app/%2e%2e/auth", "https://tulivu.app/app/overview"],
+      ]) {
+        const client = new SessionClient(googleHarness.app);
+        const start = await client.get(`/api/auth/google?${new URLSearchParams({ returnTo: returnTo! })}`);
+        expect(start.statusCode).toBe(302);
+        const state = new URL(start.headers.location!).searchParams.get("state")!;
+        const callback = await client.get(`/api/auth/google/callback?code=stub&state=${state}`);
+        expect(callback.statusCode).toBe(302);
+        expect(callback.headers.location).toBe(expected);
+        expect((await client.get("/api/auth/me")).statusCode).toBe(200);
+      }
+    } finally {
+      provider.mockRestore();
+      await googleHarness.close();
+    }
   });
 });
