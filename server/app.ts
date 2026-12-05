@@ -312,7 +312,7 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
         request.ownerId = ownerId;
       }
 
-      if (!isPublicPath && !seededOwners.has(request.ownerId)) {
+      if (!isPublicPath && !request.authContext && !seededOwners.has(request.ownerId)) {
         await ensureDemoWorkspace(db, request.ownerId);
         seededOwners.add(request.ownerId);
       }

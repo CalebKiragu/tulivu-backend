@@ -122,8 +122,19 @@ describe("authentication acceptance", () => {
       organizationName: "Org B",
     });
 
-    await ownerA.get("/api/overview");
-    await ownerB.get("/api/overview");
+    const businessInput = {
+      name: "Merchant workspace business",
+      description: "An independently configured merchant workspace.",
+      industry: "Retail",
+      country: "Kenya",
+      targetCustomers: "Online retail shoppers",
+    };
+    for (const client of [ownerA, ownerB]) {
+      const list = await client.get("/api/businesses");
+      expect(list.statusCode).toBe(200);
+      expect(list.json().businesses).toEqual([]);
+      expect((await client.post("/api/businesses", businessInput)).statusCode).toBe(201);
+    }
     const customerA = bodyOf<{ customer: { id: string } }>(
       await ownerA.post("/api/operations/customers", { name: "Ada Customer" }),
     ).customer;
