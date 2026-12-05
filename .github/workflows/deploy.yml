@@ -1,4 +1,4 @@
-name: Deploy
+name: Deploy Backend to Lightsail
 
 on:
   push:
@@ -9,14 +9,13 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 concurrency:
-  group: deploy-${{ github.ref }}
+  group: backend-release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  build-test:
+  test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -29,71 +28,44 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
-      - name: Install
-        run: pnpm install --frozen-lockfile --prod=false
-      - name: Typecheck
-        run: pnpm typecheck
-      - name: Test
-        run: pnpm test
+      - run: pnpm install --frozen-lockfile --prod=false
+      - run: pnpm typecheck
+      - run: pnpm test
 
-  build-push:
-    needs: build-test
-    if: vars.ECR_REGISTRY != '' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main')
+  deploy:
+    needs: test
+    if: github.event_name != 'pull_request' && (github.ref_name == 'main' || github.ref_name == 'dev')
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     environment: ${{ github.ref_name == 'main' && 'prod' || 'dev' }}
-    outputs:
-      env: ${{ steps.meta.outputs.env }}
-      tag: ${{ steps.meta.outputs.tag }}
+    env:
+      DEPLOY_ENV: ${{ github.ref_name == 'main' && 'prod' || 'dev' }}
+      DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ vars.DEPLOY_USER || 'ubuntu' }}
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-      - name: Resolve deploy metadata
-        id: meta
+      - name: Build backend image
         run: |
-          if [ "${GITHUB_REF_NAME}" = "main" ]; then echo "env=prod" >> "$GITHUB_OUTPUT"; else echo "env=dev" >> "$GITHUB_OUTPUT"; fi
-          echo "tag=sha-${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
-      - name: Configure AWS credentials (OIDC)
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: ${{ vars.AWS_ROLE_ARN_DEPLOY }}
-          aws-region: ${{ vars.AWS_REGION || 'us-west-2' }}
-      - name: Login to ECR
-        uses: aws-actions/amazon-ecr-login@v2
-      - name: Build and push image
+          docker build --build-arg "GIT_SHA=$GITHUB_SHA" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --tag "tulivu-api:github-$GITHUB_SHA" .
+      - name: Deploy image and verify readiness
         env:
-          ECR_REGISTRY: ${{ vars.ECR_REGISTRY }}
-          TAG: ${{ steps.meta.outputs.tag }}
-          ENV_TAG: ${{ steps.meta.outputs.env }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
         run: |
-          IMAGE="$ECR_REGISTRY/tulivu-backend"
-          docker build --build-arg GIT_SHA="$GITHUB_SHA" -t "$IMAGE:$TAG" -t "$IMAGE:$ENV_TAG" .
-          docker push "$IMAGE:$TAG"
-          docker push "$IMAGE:$ENV_TAG"
-
-  deploy:
-    needs: build-push
-    if: vars.DEPLOY_ENABLED == 'true'
-    runs-on: ubuntu-latest
-    environment: ${{ needs.build-push.outputs.env }}
-    steps:
-      - name: Check SSH host fingerprint
-        env:
-          DEPLOY_SSH_FINGERPRINT: ${{ vars.DEPLOY_SSH_FINGERPRINT }}
-        run: |
-          [[ "$DEPLOY_SSH_FINGERPRINT" == SHA256:* ]] || {
-            echo "::error::Set DEPLOY_SSH_FINGERPRINT to the verified Lightsail SSH fingerprint"
-            exit 1
-          }
-
-      - name: Deploy over SSH
-        uses: appleboy/ssh-action@v1.2.2
-        with:
-          host: ${{ secrets.DEPLOY_HOST }}
-          username: ${{ secrets.DEPLOY_USER || 'ubuntu' }}
-          key: ${{ secrets.DEPLOY_SSH_KEY }}
-          fingerprint: ${{ vars.DEPLOY_SSH_FINGERPRINT }}
-          script: |
-            set -Eeuo pipefail
-            cd /opt/tulivu/infra
-            ./scripts/deploy.sh ${{ needs.build-push.outputs.env }} ${{ needs.build-push.outputs.tag }}
+          set -Eeuo pipefail
+          : "${DEPLOY_HOST:?Set DEPLOY_HOST in the GitHub environment}"
+          : "${DEPLOY_SSH_KEY:?Set DEPLOY_SSH_KEY in the GitHub environment}"
+          : "${DEPLOY_KNOWN_HOSTS:?Set DEPLOY_KNOWN_HOSTS in the GitHub environment}"
+          umask 077
+          work="$(mktemp -d)"
+          trap 'rm -rf -- "$work"' EXIT
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$work/identity"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$work/known_hosts"
+          ssh_opts=(-i "$work/identity" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$work/known_hosts" -o ConnectTimeout=15)
+          docker save "tulivu-api:github-$GITHUB_SHA" | gzip -1 |
+            ssh "${ssh_opts[@]}" "$DEPLOY_USER@$DEPLOY_HOST" 'docker load'
+          ssh "${ssh_opts[@]}" "$DEPLOY_USER@$DEPLOY_HOST" "bash -s -- $DEPLOY_ENV $GITHUB_SHA" < infra/scripts/deploy-lightsail.sh

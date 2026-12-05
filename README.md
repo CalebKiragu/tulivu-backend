@@ -1,6 +1,6 @@
 # tulivu-backend
 
-Tulivu API/backend (Fastify + Drizzle + Postgres/PGlite), deployed on AWS Lightsail (target: Docker Compose + Caddy, CI-built ECR images, SSM-managed secrets per `aws-production-deploy`).
+Tulivu API/backend (Fastify + Drizzle + Postgres/PGlite), deployed via GitHub Actions to AWS Lightsail behind Caddy.
 
 ## Scope
 - API server (`server/`), DB schema/migrations (`drizzle/`), server tests (`tests/`), CLI.
@@ -35,28 +35,29 @@ pnpm test
 git submodule update --init --recursive
 ```
 
-## Branch / environment mapping
-- `main` → production (`api.tulivu.app`, ECR tag `prod`/`sha-*`, deploy target `prod`)
-- `dev` → development/staging (`dev-api.tulivu.app` when provisioned, ECR tag `dev`/`sha-*`, deploy target `dev`)
+## Lightsail deployment
 
-CI workflows in `.github/workflows/` trigger on both `dev` and `main`. Set `DEPLOY_ENABLED=true` only after the target environment host/infra is ready.
+The [backend workflow](.github/workflows/deploy.yml) tests both branches and
+deploys `dev` to `dev-api.tulivu.app` and `main` to `api.tulivu.app`. It builds
+a commit-tagged image on the GitHub runner and sends it to Lightsail over
+verified SSH. GitHub environments `dev` and `prod` hold the deploy SSH
+credentials and host settings. Runtime secrets stay in the corresponding
+protected `/home/ubuntu/tulivu-rds/<environment>/api.env` file on Lightsail.
 
-## Production deployment (target state)
-See `infra/README.md` and workspace `docs/REPO_SPLIT_AND_ALIGNMENT_PLAN.md`.
+The deploy script preserves the RDS and writable asset mounts, checks local
+and public readiness for the requested revision, and retains one prior
+container for rollback. Both APIs use private `datayetu-shared-db` over verified
+TLS with separate `tulivu_dev` and `tulivu` databases and roles.
 
-- **CI/CD:** GitHub Actions + OIDC, build immutable `sha-*` image, push to ECR, deploy via SSH + `infra/scripts/deploy.sh <dev|prod> <sha-...>`.
-- **Secrets:** SSM Parameter Store `/<tulivu>/<env>/<KEY>`; host sync timer merges managed block into `.env.<env>` and recreates `api` only on change.
-- **Runtime:** Docker Compose (shared infra: Postgres/Caddy, per-env app stack), Caddy TLS, health-gated rollout, rollback to prior `sha-*`.
-- **Frontend:** separate `tulivu-web` repo served by Caddy on Lightsail; backend CORS/cookies/OAuth redirect configured for split origins.
+## Support mail
 
-## Live deployment verified December 2, 2026
-
-Lightsail instance `tulivu-systems` in `us-west-2a` serves the production and
-staging frontends with Caddy. The production API runs as `tulivu-api` and
-staging as `tulivu-dev-api`. Both use `tulivu-api:latest`. Production connects
-to database `tulivu` and staging connects to `tulivu_dev`, both on the local
-`tulivu-postgres` container. The shared RDS instance is outside the running
-Tulivu data path.
+The SES receipt rule for `hello@tulivu.app` stores original messages in
+`tulivu-support-inbound-854481201551-us-west-2` and invokes the
+[support forwarder](infra/support-mail/forward.py). The forwarder sends an
+authenticated copy to the configured Gmail destination. The original message
+is attached as an EML file and retained in the private bucket for 30 days.
+Replies use the Gmail sending identity unless a separate Send mail as
+identity is configured.
 
 ## Workflow failure email
 
@@ -92,9 +93,8 @@ The manually triggered Secrets Sync workflow writes Standard SecureStrings to
 `/tulivu/prod/` or `/tulivu/dev/`. Use separate AWS OIDC role variables
 `AWS_ROLE_ARN_SECRETS` per environment. Application secrets are injected when
 the container starts. They never enter the build context. The web build
-receives only its public API URL. Configure the backend deployment fingerprint
-in `DEPLOY_SSH_FINGERPRINT` and provide the deploy SSH key via GitHub Secrets.
-Set `AWS_ROLE_ARN_DEPLOY` in each GitHub environment for its ECR publishing role.
+receives only its public API URL. Configure `DEPLOY_HOST` and the `DEPLOY_SSH_KEY` and
+`DEPLOY_KNOWN_HOSTS` secrets in each GitHub environment.
 
 ## Operator Google Search campaign
 
