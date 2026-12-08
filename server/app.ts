@@ -1,5 +1,5 @@
 import { readAdminDashboard } from "./services/admin.js";
-import { createNotificationSweep, policyInput, preferenceInput, readPolicy, readPreferences, savePolicy, savePreferences } from "./services/notifications.js";
+import { announcementInput, queueAnnouncement, readAnnouncements, createNotificationSweep, policyInput, preferenceInput, readPolicy, readPreferences, savePolicy, savePreferences } from "./services/notifications.js";
 import { createMetaConnectionService, MetaConnectionError } from "./integrations/meta-connection.js";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -144,7 +144,7 @@ function workspaceReturnPath(value: unknown): string {
     return "/app/overview";
   }
   const url = new URL(value, "https://workspace.invalid");
-  if (url.origin !== "https://workspace.invalid" || (url.pathname !== "/app" && !url.pathname.startsWith("/app/"))) {
+  if (url.origin !== "https://workspace.invalid" || (url.pathname !== "/admin" && url.pathname !== "/app" && !url.pathname.startsWith("/app/"))) {
     return "/app/overview";
   }
   return url.pathname + url.search + url.hash;
@@ -1077,9 +1077,11 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
       return request.authContext.userId;
     };
     const platformAdmin = (request: FastifyRequest) => {
-      if (!config.platformAdminIds.includes(signedInUser(request))) {
+      const userId = signedInUser(request);
+      if (!config.platformAdminIds.includes(userId)) {
         throw new AuthError("Platform administrator access is required.", "forbidden", 403);
       }
+      return userId;
     };
     const notificationOrigin = (request: FastifyRequest) => {
       const origin = request.headers.origin;
@@ -1101,6 +1103,18 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
       platformAdmin(request);
       notificationOrigin(request);
       return savePolicy(db, parse(policyInput, request.body));
+    });
+    api.get("/admin/announcements", async (request, reply) => {
+      platformAdmin(request);
+      reply.header("Cache-Control", "no-store");
+      return { ...await readAnnouncements(db), deliveryConfigured: Boolean(config.userMail && config.frontendUrl) };
+    });
+    api.post("/admin/announcements", async (request, reply) => {
+      const actorId = platformAdmin(request);
+      notificationOrigin(request);
+      if (!config.userMail || !config.frontendUrl) throw new ApiError("Email delivery is not configured.", "mail_unavailable", 503);
+      const input = parse(announcementInput, request.body);
+      return reply.code(202).send(await queueAnnouncement(db, actorId, input));
     });
     api.get("/notifications/preferences", async (request, reply) => {
       reply.header("Cache-Control", "no-store");

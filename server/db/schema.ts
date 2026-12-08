@@ -546,6 +546,7 @@ export const notificationPreferences = pgTable("notification_preferences", {
   daily: boolean("daily").notNull().default(false),
   important: boolean("important").notNull().default(false),
   critical: boolean("critical").notNull().default(false),
+  updates: boolean("updates").notNull().default(false),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -557,9 +558,18 @@ export const notificationPolicy = pgTable("notification_policy", {
   hour: integer("hour").notNull(),
 });
 
+export const adminUpdates = pgTable("admin_updates", {
+  id: text("id").primaryKey(),
+  actorId: text("actor_id").references(() => users.id, { onDelete: "set null" }),
+  subject: text("subject").notNull(),
+  body: text("body").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 export const notificationDeliveries = pgTable("notification_deliveries", {
   id: text("id").primaryKey(),
   userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  updateId: text("update_id").references(() => adminUpdates.id, { onDelete: "cascade" }),
   category: text("category").notNull(),
   status: text("status").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),

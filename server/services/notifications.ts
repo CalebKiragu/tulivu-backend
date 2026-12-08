@@ -1,18 +1,18 @@
-import { and, eq, exists, gte, inArray, isNotNull, notExists, sql } from "drizzle-orm";
+import { and, count, desc, eq, exists, gte, inArray, isNotNull, notExists, sql } from "drizzle-orm";
 import nodemailer from "nodemailer";
 import { z } from "zod";
 import type { AppConfig } from "../config.js";
 import type { Database } from "../db/client.js";
-import { auditEvents, campaigns, notificationDeliveries, notificationPolicy, notificationPreferences, users } from "../db/schema.js";
+import { adminUpdates, auditEvents, campaigns, notificationDeliveries, notificationPolicy, notificationPreferences, users } from "../db/schema.js";
 
-export const preferenceInput = z.object({ daily: z.boolean(), important: z.boolean(), critical: z.boolean() });
-export const policyInput = preferenceInput.extend({ hour: z.number().int().min(0).max(23) });
+export const preferenceInput = z.object({ daily: z.boolean(), important: z.boolean(), critical: z.boolean(), updates: z.boolean().optional() });
+export const policyInput = preferenceInput.omit({ updates: true }).extend({ hour: z.number().int().min(0).max(23) });
 const defaults = { daily: false, important: false, critical: false };
 
 export async function readPreferences(db: Database, userId: string) {
   const [row] = await db.select().from(notificationPreferences).where(eq(notificationPreferences.userId, userId));
   const { daily, important, critical } = row ?? defaults;
-  return { daily, important, critical };
+  return { daily, important, critical, updates: row?.updates ?? false };
 }
 
 export async function savePreferences(db: Database, userId: string, value: z.infer<typeof preferenceInput>) {
@@ -32,6 +32,44 @@ export async function savePolicy(db: Database, value: z.infer<typeof policyInput
   await db.insert(notificationPolicy).values({ id: "global", ...value })
     .onConflictDoUpdate({ target: notificationPolicy.id, set: value });
   return value;
+}
+
+export const announcementInput = z.object({
+  id: z.string().uuid(),
+  subject: z.string().trim().min(1).max(120).refine((text) => !/[\r\n]/.test(text)),
+  body: z.string().trim().min(1).max(4000),
+});
+
+export async function readAnnouncements(db: Database) {
+  const [audience, recent] = await Promise.all([
+    db.select({ total: count() }).from(notificationPreferences).innerJoin(users, eq(users.id, notificationPreferences.userId))
+      .where(and(eq(notificationPreferences.updates, true), isNotNull(users.emailVerifiedAt))),
+    db.select({ id: adminUpdates.id, subject: adminUpdates.subject, createdAt: adminUpdates.createdAt })
+      .from(adminUpdates).orderBy(desc(adminUpdates.createdAt)).limit(10),
+  ]);
+  const deliveries = recent.length ? await db.select({
+    updateId: notificationDeliveries.updateId, status: notificationDeliveries.status, total: count(),
+  }).from(notificationDeliveries)
+    .where(inArray(notificationDeliveries.updateId, recent.map(({ id }) => id)))
+    .groupBy(notificationDeliveries.updateId, notificationDeliveries.status) : [];
+  return { eligible: audience[0]?.total ?? 0, recent: recent.map((item) => ({
+    ...item, deliveries: deliveries.filter((row) => row.updateId === item.id),
+  })) };
+}
+
+export async function queueAnnouncement(db: Database, actorId: string, input: z.infer<typeof announcementInput>) {
+  await db.transaction(async (tx) => {
+    const [created] = await tx.insert(adminUpdates).values({ ...input, actorId })
+      .onConflictDoNothing().returning({ id: adminUpdates.id });
+    if (!created) return;
+    await tx.execute(sql`
+      insert into ${notificationDeliveries} (id, user_id, update_id, category, status)
+      select 'update:' || ${input.id} || ':' || u.id, u.id, ${input.id}, 'updates', 'queued'
+      from ${notificationPreferences} p join ${users} u on p.user_id = u.id
+      where p.updates and u.email_verified_at is not null
+    `);
+  });
+  return { id: input.id };
 }
 
 export function createNotificationSweep(db: Database, config: AppConfig) {
@@ -55,15 +93,21 @@ export function createNotificationSweep(db: Database, config: AppConfig) {
     const parts = Object.fromEntries(time.formatToParts(now).map(({ type, value }) => [type, value]));
     const day = `${parts.year}-${parts.month}-${parts.day}`;
 
+    async function deliver(email: string, subject: string, text: string) {
+      try {
+        await transport.sendMail({ from: mail.from, to: email, subject,
+          text: `${text}\n\nEmail preferences: ${settings}`,
+          signal: AbortSignal.any([signal, AbortSignal.timeout(12000)]) });
+        return "sent";
+      } catch { return "failed"; }
+    }
+
     async function send(id: string, userId: string, email: string, category: keyof typeof defaults, subject: string, text: string) {
       if (signal.aborted || !(await readPreferences(db, userId))[category] || !(await readPolicy(db))[category]) return;
       const [claim] = await db.insert(notificationDeliveries).values({ id, userId, category, status: "sending" })
         .onConflictDoNothing().returning({ id: notificationDeliveries.id });
       if (!claim) return;
-      let status = "sent";
-      try {
-        await transport.sendMail({ from: mail.from, to: email, subject, text: `${text}\n\nEmail preferences: ${settings}`, signal: AbortSignal.any([signal, AbortSignal.timeout(12000)]) });
-      } catch { status = "failed"; }
+      const status = await deliver(email, subject, text);
       await db.update(notificationDeliveries).set({ status }).where(eq(notificationDeliveries.id, id));
     }
 
@@ -96,6 +140,25 @@ export function createNotificationSweep(db: Database, config: AppConfig) {
         await send(`event:${row.id}`, row.userId, row.email, event.category, event.subject,
           `Review your campaigns in Tulivu: ${new URL("/app/campaigns", config.frontendUrl!).href}`);
       }
+    }
+    if (signal.aborted) return;
+    const queued = await db.select({
+      id: notificationDeliveries.id, userId: users.id, email: users.email,
+      verified: users.emailVerifiedAt, subject: adminUpdates.subject, text: adminUpdates.body,
+    }).from(notificationDeliveries).innerJoin(adminUpdates, eq(adminUpdates.id, notificationDeliveries.updateId))
+      .innerJoin(users, eq(users.id, notificationDeliveries.userId))
+      .where(eq(notificationDeliveries.status, "queued")).orderBy(notificationDeliveries.createdAt).limit(20);
+    for (const item of queued) {
+      if (signal.aborted) break;
+      const [claim] = await db.update(notificationDeliveries).set({ status: "sending" })
+        .where(and(eq(notificationDeliveries.id, item.id), eq(notificationDeliveries.status, "queued")))
+        .returning({ id: notificationDeliveries.id });
+      if (!claim) continue;
+      const preference = await readPreferences(db, item.userId);
+      const status = item.verified && preference.updates
+        ? await deliver(item.email, item.subject, item.text)
+        : "skipped";
+      await db.update(notificationDeliveries).set({ status }).where(eq(notificationDeliveries.id, item.id));
     }
   };
 }

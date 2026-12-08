@@ -36,6 +36,13 @@
       "when": 1796721399254,
       "tag": "0004_email_verification",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796724741483,
+      "tag": "0005_platform_updates",
+      "breakpoints": true
     }
   ]
 }
