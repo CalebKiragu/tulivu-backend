@@ -200,3 +200,20 @@ verified email, currently established by signing in with Google. Daily
 reminders are sent at most once per user and day, and event alerts at most
 once per audit event. Failed or uncertain SMTP attempts remain visible in
 the delivery counts and are not sent again automatically.
+
+### Meta revocation and data deletion
+
+In **Facebook Login for Business → Settings**, use these production callbacks:
+
+- Deauthorize callback: `https://api.tulivu.app/api/platforms/meta/deauthorize`
+- Data deletion request: `https://api.tulivu.app/api/platforms/meta/data-deletion`
+- Privacy policy: `https://tulivu.app/privacy`
+- Terms of service: `https://tulivu.app/terms`
+
+Tulivu verifies Meta's signed requests and deletes matching stored Meta
+connections. The deletion status link reports whether a match was removed.
+Connections created before subject mapping and business tokens with an identifier
+that differs from the callback subject may require support. When a request
+needs manual review, use the confirmation code and verify the merchant's
+authority before disconnecting the affected workspace and reviewing any
+remaining Meta data. Support requests go to `hello@tulivu.app`.

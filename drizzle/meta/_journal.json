@@ -43,6 +43,13 @@
       "when": 1796724741483,
       "tag": "0005_platform_updates",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796725338998,
+      "tag": "0006_meta_privacy",
+      "breakpoints": true
     }
   ]
 }

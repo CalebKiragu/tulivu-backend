@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createTestHarness, SessionClient, type TestHarness } from "./helpers/app.js";
 
@@ -51,7 +52,7 @@ describe("Meta merchant account linking", () => {
       }
       if (url.pathname.endsWith("/debug_token")) {
         return Response.json({ data: {
-          app_id: config.appId, is_valid: true, type: "SYSTEM_USER", scopes: ["ads_read"],
+          app_id: config.appId, is_valid: true, type: "SYSTEM_USER", user_id: "789", scopes: ["ads_read"],
           expires_at: soon + (url.searchParams.get("input_token") === "renewed-server-token" ? 50 * 86400 : 0),
         } });
       }
@@ -88,7 +89,34 @@ describe("Meta merchant account linking", () => {
       expect(metrics.json()).toMatchObject({ account: adAccount, rows: [{ spend: "140.00" }] });
       expect(metrics.body).not.toContain("server-token");
       expect((await second.get("/api/platforms/meta/metrics")).statusCode).toBe(409);
-      expect((await first.request("POST", "/api/platforms/meta/disconnect", {}, { origin: frontendUrl })).statusCode).toBe(200);
+      const signed = (subject: string, key = config.appSecret) => {
+        const payload = Buffer.from(JSON.stringify({
+          algorithm: "HMAC-SHA256", user_id: subject, issued_at: Math.floor(Date.now() / 1000),
+        })).toString("base64url");
+        return createHmac("sha256", key).update(payload).digest("base64url") + "." + payload;
+      };
+      const postCallback = (action: string, request: string) => harness.app.inject({
+        method: "POST",
+        url: `/api/platforms/meta/${action}`,
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        payload: new URLSearchParams({ signed_request: request }).toString(),
+      });
+      expect((await postCallback("deauthorize", signed("789", "wrong-secret"))).statusCode).toBe(400);
+      expect((await postCallback("deauthorize", signed("123456"))).statusCode).toBe(200);
+      expect((await first.get("/api/platforms/meta")).json().connected).toBe(true);
+      const request = signed("789");
+      const deletion = await postCallback("data-deletion", request);
+      expect(deletion.statusCode).toBe(200);
+      expect(deletion.json()).toMatchObject({ confirmation_code: expect.stringMatching(/^[0-9a-f]{64}$/) });
+      expect((await postCallback("data-deletion", request)).json()).toEqual(deletion.json());
+      const status = await harness.app.inject(new URL(deletion.json().url).pathname);
+      expect(status.body).toContain("removed the matched Meta connection credentials");
+      expect((await first.get("/api/platforms/meta")).json().connected).toBe(false);
+
+      const reconnect = await first.get("/api/platforms/meta/connect");
+      const reconnectState = new URL(reconnect.headers.location!).searchParams.get("state");
+      expect((await first.get(`/api/platforms/meta/callback?state=${reconnectState}&code=merchant-code`)).statusCode).toBe(302);
+      expect((await postCallback("deauthorize", signed("789"))).statusCode).toBe(200);
       expect((await first.get("/api/platforms/meta")).json().connected).toBe(false);
     } finally {
       provider.mockRestore();

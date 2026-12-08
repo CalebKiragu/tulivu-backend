@@ -533,13 +533,15 @@ export const metaConnections = pgTable("meta_connections", {
   organizationId: text("organization_id").primaryKey()
     .references(() => organizations.id, { onDelete: "cascade" }),
   token: text("token").notNull(),
+  subjectKey: text("subject_key"),
+  connectedAt: timestamp("connected_at", { withTimezone: true }),
   expiresAt: timestamp("expires_at", { withTimezone: true }),
   dataAccessExpiresAt: timestamp("data_access_expires_at", { withTimezone: true }),
   systemUser: boolean("system_user").notNull(),
   accountId: text("account_id"),
   reconnectRequired: boolean("reconnect_required").notNull().default(false),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-}, (table) => [index("meta_connections_expires_idx").on(table.expiresAt)]);
+}, (table) => [index("meta_connections_expires_idx").on(table.expiresAt), index("meta_connections_subject_idx").on(table.subjectKey)]);
 
 export const notificationPreferences = pgTable("notification_preferences", {
   userId: text("user_id").primaryKey().references(() => users.id, { onDelete: "cascade" }),
@@ -574,3 +576,9 @@ export const notificationDeliveries = pgTable("notification_deliveries", {
   status: text("status").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [index("notification_deliveries_created_idx").on(table.createdAt)]);
+
+export const metaDeletionReceipts = pgTable("meta_deletion_receipts", {
+  code: text("code").primaryKey(),
+  status: text("status").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});

@@ -1,5 +1,6 @@
 import { readAdminDashboard } from "./services/admin.js";
 import { announcementInput, queueAnnouncement, readAnnouncements, createNotificationSweep, policyInput, preferenceInput, readPolicy, readPreferences, savePolicy, savePreferences } from "./services/notifications.js";
+import { registerMetaPrivacyRoutes } from "./integrations/meta-privacy.js";
 import { createMetaConnectionService, MetaConnectionError } from "./integrations/meta-connection.js";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -324,6 +325,8 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
       },
     });
   });
+
+  if (config.meta) registerMetaPrivacyRoutes(app, db, config.meta);
 
   const publicAuthPaths = new Set([
     "/api/health",

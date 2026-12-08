@@ -5,6 +5,8 @@ import type { MetaConfig } from "../config.js";
 import type { Database } from "../db/client.js";
 import { metaConnections } from "../db/schema.js";
 
+import { metaSubjectKey } from "./meta-privacy.js";
+
 const version = "v27.0";
 const refreshWindow = 7 * 86_400_000;
 const tokenResponse = z.object({ access_token: z.string().min(1) });
@@ -13,6 +15,7 @@ const debugResponse = z.object({
     app_id: z.string(),
     is_valid: z.boolean(),
     type: z.string().optional(),
+    user_id: z.string().regex(/^\d+$/).optional(),
     expires_at: z.number().optional(),
     data_access_expires_at: z.number().optional(),
     scopes: z.array(z.string()).default([]),
@@ -110,6 +113,7 @@ export function createMetaConnectionService(db: Database, config: MetaConfig) {
       throw new MetaConnectionError("Meta did not grant advertising access to this app.", "meta_permission_required", 403);
     }
     return {
+      subjectKey: data.user_id ? metaSubjectKey(config, data.user_id) : undefined,
       expiresAt: graphTimestamp(data.expires_at),
       dataAccessExpiresAt: graphTimestamp(data.data_access_expires_at),
       systemUser: data.type?.toUpperCase() === "SYSTEM_USER",
@@ -214,7 +218,7 @@ export function createMetaConnectionService(db: Database, config: MetaConfig) {
         token = await exchange({ grant_type: "fb_exchange_token", fb_exchange_token: token });
         metadata = await validate(token);
       }
-      const patch = { ...metadata, token: seal(organizationId, token), accountId: null, reconnectRequired: false, updatedAt: new Date() };
+      const patch = { ...metadata, subjectKey: metadata.subjectKey ?? null, connectedAt: new Date(), token: seal(organizationId, token), accountId: null, reconnectRequired: false, updatedAt: new Date() };
       await db.insert(metaConnections).values({ organizationId, ...patch })
         .onConflictDoUpdate({ target: metaConnections.organizationId, set: patch });
     },
