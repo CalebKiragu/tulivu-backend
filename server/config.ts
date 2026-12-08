@@ -20,6 +20,14 @@ export const TASK_PROFILES: TaskProfile[] = [
   "fast_utility",
 ];
 
+export interface MetaConfig {
+  appId: string;
+  appSecret: string;
+  configurationId: string;
+  callbackUrl: string;
+  encryptionKey: string;
+}
+
 export interface AppConfig {
   nodeEnv: "development" | "test" | "production";
   isProduction: boolean;
@@ -33,6 +41,7 @@ export interface AppConfig {
   publicBaseUrl: string | null;
   frontendUrl: string | null;
   corsOrigins: string[];
+  meta: MetaConfig | null;
   google: {
     clientId: string | null;
     clientSecret: string | null;
@@ -65,6 +74,8 @@ export interface AppConfig {
   workflowInline: boolean;
   demoFailExecution: boolean;
   sesAlerts: { region: string; from: string; to: string; username: string; password: string } | null;
+  platformAdminIds: string[];
+  userMail: { region: string; from: string; username: string; password: string } | null;
   rateLimitMax: number;
 }
 
@@ -108,6 +119,25 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     .map((origin) => origin.trim())
     .filter(Boolean);
   const frontendUrl = env("FRONTEND_URL") ?? corsOrigins[0] ?? null;
+  const metaValues = {
+    appId: env("META_APP_ID"),
+    appSecret: env("META_APP_SECRET"),
+    configurationId: env("META_LOGIN_CONFIGURATION_ID"),
+    callbackUrl: env("META_OAUTH_CALLBACK_URL"),
+    encryptionKey: env("META_TOKEN_ENCRYPTION_KEY"),
+  };
+  const meta = Object.values(metaValues).every(Boolean) ? z.object({
+    appId: z.string().regex(/^\d+$/),
+    appSecret: z.string().min(1),
+    configurationId: z.string().regex(/^\d+$/),
+    callbackUrl: z.string().url().refine((url) => {
+      const callback = new URL(url);
+      return callback.pathname === "/api/platforms/meta/callback"
+        && !callback.search && !callback.hash && !callback.username && !callback.password
+        && (callback.protocol === "https:" || (nodeEnv !== "production" && callback.protocol === "http:" && callback.hostname === "localhost"));
+    }),
+    encryptionKey: z.string().regex(/^[0-9a-f]{64}$/i),
+  }).parse(metaValues) : null;
   const google = {
     clientId: env("GOOGLE_CLIENT_ID") ?? null,
     clientSecret: env("GOOGLE_CLIENT_SECRET") ?? null,
@@ -128,7 +158,7 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
   const sesTo = env("SES_ALERT_TO");
   const sesUsername = env("SES_SMTP_USERNAME");
   const sesPassword = env("SES_SMTP_PASSWORD");
-  const sesAlerts = sesRegion || sesFrom || sesTo || sesUsername || sesPassword
+  const sesAlerts = sesFrom || sesTo
     ? z.object({
         region: z.string().regex(/^[a-z]{2}-[a-z]+-\d+$/),
         from: z.string().email(),
@@ -136,6 +166,10 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
         username: z.string().min(1),
         password: z.string().min(1),
       }).parse({ region: sesRegion, from: sesFrom, to: sesTo, username: sesUsername, password: sesPassword })
+    : null;
+
+  const userMail = sesRegion && env("SES_USER_FROM") && sesUsername && sesPassword
+    ? { region: sesRegion, from: z.string().email().parse(env("SES_USER_FROM")), username: sesUsername, password: sesPassword }
     : null;
 
   const config: AppConfig = {
@@ -151,6 +185,7 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     publicBaseUrl: env("PUBLIC_BASE_URL") ?? null,
     frontendUrl,
     corsOrigins,
+    meta,
     google,
     model: {
       provider: modelProvider,
@@ -179,6 +214,8 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     workflowInline: boolEnv("WORKFLOW_INLINE", nodeEnv === "test"),
     demoFailExecution: boolEnv("DEMO_FAIL_EXECUTION", false),
     sesAlerts,
+    userMail,
+    platformAdminIds: (env("PLATFORM_ADMIN_USER_IDS") ?? "").split(",").map((id) => id.trim()).filter(Boolean),
     rateLimitMax: intEnv("RATE_LIMIT_MAX", 120),
     ...overrides,
   };
@@ -203,6 +240,10 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
   }
   if (config.google.clientId && !config.google.clientSecret) {
     throw new Error("GOOGLE_CLIENT_SECRET is required when GOOGLE_CLIENT_ID is set.");
+  }
+
+  if (config.meta && !config.frontendUrl) {
+    throw new Error("FRONTEND_URL is required when Meta account linking is enabled.");
   }
 
   return config;

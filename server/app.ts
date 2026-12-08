@@ -1,3 +1,6 @@
+import { readAdminDashboard } from "./services/admin.js";
+import { createNotificationSweep, policyInput, preferenceInput, readPolicy, readPreferences, savePolicy, savePreferences } from "./services/notifications.js";
+import { createMetaConnectionService, MetaConnectionError } from "./integrations/meta-connection.js";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -118,6 +121,7 @@ declare module "@fastify/secure-session" {
     organizationId: string;
     oauthState?: string;
     oauthReturnTo?: string;
+    metaOAuth?: { state: string; organizationId: string; userId: string; expires: number };
   }
 }
 
@@ -192,6 +196,40 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
   });
   const context = createAppContext(config, db);
   const seededOwners = new Set<string>();
+  const meta = config.meta ? createMetaConnectionService(db, config.meta) : null;
+  const sweep = config.nodeEnv === "test" ? null : createNotificationSweep(db, config);
+  if (sweep) {
+    const stop = new AbortController();
+    let running: Promise<void> | undefined;
+    const tick = () => {
+      running ??= sweep(stop.signal).catch(() => app.log.error("User email sweep failed"))
+        .finally(() => { running = undefined; });
+    };
+    const timer = setInterval(tick, 60_000);
+    timer.unref();
+    app.addHook("onReady", async () => { tick(); });
+    app.addHook("onClose", async () => {
+      clearInterval(timer);
+      stop.abort();
+      await running;
+    });
+  }
+  if (meta && config.nodeEnv !== "test") {
+    let refresh: Promise<void> | undefined;
+    const run = () => {
+      refresh ??= meta.refreshDue().then((failed) => {
+        if (failed) app.log.warn({ failed }, "Some Meta token renewals could not be completed");
+      }).catch(() => app.log.error("Meta token renewal sweep failed"))
+        .finally(() => { refresh = undefined; });
+    };
+    const timer = setInterval(run, 15 * 60_000);
+    timer.unref();
+    app.addHook("onReady", async () => { run(); });
+    app.addHook("onClose", async () => {
+      clearInterval(timer);
+      await refresh;
+    });
+  }
 
   if (config.corsOrigins.length > 0) {
     app.addHook("onRequest", async (request, reply) => {
@@ -234,6 +272,9 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
   });
 
   app.setErrorHandler((error, request, reply) => {
+    if (error instanceof MetaConnectionError) {
+      return reply.status(error.statusCode).send({ error: { code: error.code, message: error.message } });
+    }
     if (error instanceof ApiError) {
       return reply.status(error.statusCode).send({
         error: {
@@ -368,7 +409,7 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
       request.session.set("organizationId", auth.organizationId);
       request.session.set("ownerId", auth.ownerId);
       reply.status(201);
-      return { auth };
+      return { auth, platformAdmin: config.platformAdminIds.includes(auth.userId) };
     });
 
     api.post("/auth/login", async (request) => {
@@ -380,7 +421,7 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
       request.session.set("userId", auth.userId);
       request.session.set("organizationId", auth.organizationId);
       request.session.set("ownerId", auth.ownerId);
-      return { auth };
+      return { auth, platformAdmin: config.platformAdminIds.includes(auth.userId) };
     });
 
     api.post("/auth/logout", async (request) => {
@@ -471,7 +512,7 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
 
     api.get("/auth/me", async (request) => {
       if (!request.authContext) throw new AuthError("Sign in to continue.", "unauthorized", 401);
-      return { auth: request.authContext };
+      return { auth: request.authContext, platformAdmin: config.platformAdminIds.includes(request.authContext.userId) };
     });
 
     api.post("/auth/staff", async (request, reply) => {
@@ -1031,6 +1072,137 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
     });
 
     /* --------------------------------- platform -------------------------------- */
+    const signedInUser = (request: FastifyRequest) => {
+      if (!request.authContext) throw new AuthError("Sign in to continue.", "unauthorized", 401);
+      return request.authContext.userId;
+    };
+    const platformAdmin = (request: FastifyRequest) => {
+      if (!config.platformAdminIds.includes(signedInUser(request))) {
+        throw new AuthError("Platform administrator access is required.", "forbidden", 403);
+      }
+    };
+    const notificationOrigin = (request: FastifyRequest) => {
+      const origin = request.headers.origin;
+      if (!origin || ![config.frontendUrl, ...config.corsOrigins].includes(origin)) {
+        throw new ApiError("Use Tulivu settings to update email controls.", "invalid_origin", 403);
+      }
+    };
+    api.get("/admin/dashboard", async (request, reply) => {
+      platformAdmin(request);
+      reply.header("Cache-Control", "no-store");
+      return readAdminDashboard(db);
+    });
+    api.get("/admin/notifications", async (request, reply) => {
+      platformAdmin(request);
+      reply.header("Cache-Control", "no-store");
+      return { policy: await readPolicy(db), deliveryConfigured: Boolean(config.userMail && config.frontendUrl) };
+    });
+    api.put("/admin/notifications", async (request) => {
+      platformAdmin(request);
+      notificationOrigin(request);
+      return savePolicy(db, parse(policyInput, request.body));
+    });
+    api.get("/notifications/preferences", async (request, reply) => {
+      reply.header("Cache-Control", "no-store");
+      const userId = signedInUser(request);
+      const [user] = await db.select({ emailVerifiedAt: users.emailVerifiedAt }).from(users).where(eq(users.id, userId));
+      return { ...await readPreferences(db, userId), emailVerified: Boolean(user?.emailVerifiedAt) };
+    });
+    api.put("/notifications/preferences", async (request) => {
+      const userId = signedInUser(request);
+      notificationOrigin(request);
+      return savePreferences(db, userId, parse(preferenceInput, request.body));
+    });
+
+    const metaAdmin = (request: FastifyRequest) => {
+      const auth = request.authContext;
+      if (!auth) throw new AuthError("Sign in to continue.", "unauthorized", 401);
+      if (auth.role !== "owner" && auth.role !== "admin") {
+        throw new AuthError("A workspace owner or admin must manage Meta access.", "forbidden", 403);
+      }
+      return auth;
+    };
+    const configuredMeta = () => {
+      if (!meta) throw new ApiError("Meta account linking is not configured.", "meta_not_configured", 503);
+      return meta;
+    };
+    const metaWrite = (request: FastifyRequest) => {
+      const origin = request.headers.origin;
+      if (typeof origin !== "string" || ![config.frontendUrl, ...config.corsOrigins].includes(origin)) {
+        throw new ApiError("Use the workspace settings to update Meta access.", "invalid_origin", 403);
+      }
+      return metaAdmin(request);
+    };
+
+    api.get("/platforms/meta", async (request, reply) => {
+      const auth = request.authContext;
+      if (!auth) throw new AuthError("Sign in to continue.", "unauthorized", 401);
+      reply.header("Cache-Control", "no-store");
+      if (auth.role !== "owner" && auth.role !== "admin") {
+        return { configured: Boolean(meta), connected: false, canManage: false };
+      }
+      return { ...(meta ? await meta.status(auth.organizationId) : { configured: false, connected: false }), canManage: true };
+    });
+
+    api.get("/platforms/meta/connect", async (request, reply) => {
+      const auth = metaAdmin(request);
+      const service = configuredMeta();
+      const state = randomBytes(32).toString("base64url");
+      request.session.set("metaOAuth", {
+        state, organizationId: auth.organizationId, userId: auth.userId, expires: Date.now() + 600_000,
+      });
+      return reply.header("Cache-Control", "no-store").header("Referrer-Policy", "no-referrer")
+        .redirect(service.authorizationUrl(state));
+    });
+
+    api.get("/platforms/meta/callback", { logLevel: "silent" }, async (request, reply) => {
+      const auth = metaAdmin(request);
+      const service = configuredMeta();
+      const query = request.query as { state?: unknown; code?: unknown; error?: unknown };
+      const pending = request.session.get("metaOAuth");
+      if (!pending || pending.state !== query.state || pending.expires <= Date.now()
+          || pending.organizationId !== auth.organizationId || pending.userId !== auth.userId) {
+        throw new ApiError("Start Meta linking again from settings.", "meta_state_mismatch", 400);
+      }
+      request.session.set("metaOAuth", undefined);
+      const destination = new URL("/app/settings", config.frontendUrl!);
+      if (query.error || typeof query.code !== "string" || !query.code || query.code.length > 4096) {
+        destination.searchParams.set("meta", "cancelled");
+      } else {
+        try {
+          await service.connect(auth.organizationId, query.code);
+          destination.searchParams.set("meta", "connected");
+        } catch {
+          destination.searchParams.set("meta", "failed");
+        }
+      }
+      return reply.header("Cache-Control", "no-store").header("Referrer-Policy", "no-referrer").redirect(destination.href);
+    });
+
+    api.get("/platforms/meta/accounts", async (request, reply) => {
+      reply.header("Cache-Control", "no-store");
+      const auth = metaAdmin(request);
+      return { accounts: await configuredMeta().accounts(auth.organizationId) };
+    });
+
+    api.put("/platforms/meta/account", async (request) => {
+      const auth = metaWrite(request);
+      const body = parse(z.object({ accountId: z.string().regex(/^act_\d+$/) }), request.body);
+      return configuredMeta().selectAccount(auth.organizationId, body.accountId);
+    });
+
+    api.get("/platforms/meta/metrics", async (request, reply) => {
+      reply.header("Cache-Control", "no-store");
+      const auth = metaAdmin(request);
+      return configuredMeta().metrics(auth.organizationId);
+    });
+
+    api.post("/platforms/meta/disconnect", async (request) => {
+      const auth = metaWrite(request);
+      await configuredMeta().disconnect(auth.organizationId);
+      return { ok: true };
+    });
+
     api.get("/platforms", async () => {
       const capabilities = [];
       for (const channel of CHANNELS) {

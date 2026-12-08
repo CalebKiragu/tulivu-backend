@@ -15,6 +15,27 @@
       "when": 1795044387319,
       "tag": "0001_loose_susan_delgado",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796575742367,
+      "tag": "0002_fluffy_fabian_cortez",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796721252525,
+      "tag": "0003_cold_mentallo",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796721399254,
+      "tag": "0004_email_verification",
+      "breakpoints": true
     }
   ]
 }

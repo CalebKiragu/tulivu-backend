@@ -119,6 +119,20 @@ account linking and activation through the Tulivu dashboard need separate work.
 
 ## Operator Meta website-sales pilot
 
+For an initial account and metrics check, run the following from the backend
+root. This makes only read requests and supports the ad account's native
+currency. Use an account with recent delivery to compare the daily rows against
+Ads Manager for the same timeframe and account timezone.
+
+```sh
+node --env-file=.env --import tsx server/cli/meta-sales.ts --check-account ACCOUNT_ID
+```
+
+Set `META_ADS_ACCESS_TOKEN` in the ignored `.env` file. Grant the permitted
+operator read access to the target ad account. A successful response with
+empty rows confirms access but supplies no reporting data.
+
+
 Use `pnpm ads:meta-sales pilot.json --preview` to inspect the campaign, ad set,
 and five ads without contacting Meta. The manifest includes the campaign
 `name`, numeric-string `accountId` and `pixelId`, `approvedUsdCents` (up to
@@ -137,3 +151,52 @@ Manager. Use `--report campaign-id` for ad-level spend, attention and provider
 conversion metrics. Compare purchase counts against paid store orders.
 No dashboard account-linking or automated budget changes are wired
 to this command.
+
+## Meta merchant account linking
+
+In the Meta App Dashboard, configure **Facebook Login for Business** for
+advertising assets. For background access, choose an expiring System User
+access token configuration. Request `ads_read` for reporting and
+`ads_management` if your approved configuration needs campaign management.
+Add the exact production callback
+`https://api.tulivu.app/api/platforms/meta/callback` to Valid OAuth Redirect
+URIs. Use a separate environment configuration and callback
+`https://dev-api.tulivu.app/api/platforms/meta/callback` for staging.
+
+Set `META_APP_ID`, `META_APP_SECRET`, `META_LOGIN_CONFIGURATION_ID`,
+`META_OAUTH_CALLBACK_URL` and `META_TOKEN_ENCRYPTION_KEY` in the backend
+runtime configuration. Generate the environment's 32-byte hex encryption key
+with `openssl rand -hex 32` and keep it stable across deploys. A key change
+requires reauthorizing existing connections. Keep the encryption key separate
+from database backups. Set `FRONTEND_URL` to the matching Tulivu environment.
+Apply the Caddy callback logging exclusion before enabling the integration.
+
+Workspace owners and admins can use **Settings → Meta Ads → Connect Meta**,
+grant an ad account and select it to load daily account metrics. The backend
+exchanges the authorization code and encrypts the resulting token. Expiring
+System User tokens are renewed during the last seven days of validity.
+Expired or revoked access requires reconnecting. User tokens may be exchanged
+for a longer-lived initial token and require reauthorization at expiration.
+Disconnect removes Tulivu's local credential. Revoke the app in Meta Business
+Settings to remove the provider-side grant. The Settings report is read-only.
+
+## Platform dashboard and user emails
+
+Set `PLATFORM_ADMIN_USER_IDS` to the comma-separated Tulivu user IDs of
+internal operators. Find your ID at `/api/auth/me` as a signed-in user.
+Workspace admins do not inherit platform access. The dashboard at
+`/app/admin` refreshes its database snapshot every five seconds while open.
+Campaign and workflow counts reflect Tulivu records. A running workflow is
+not proof that Meta or Google is serving ads.
+
+Configure `SES_ALERT_REGION`, `SES_USER_FROM`, `SES_SMTP_USERNAME`, and
+`SES_SMTP_PASSWORD` to enable the email worker. The SMTP identity must allow
+sending from the configured address. Keep staging campaign email categories
+disabled unless intentionally testing them.
+
+Platform operators enable email categories and choose the daily reminder hour
+in Nairobi time. Users opt in separately in Settings. Delivery requires a
+verified email, currently established by signing in with Google. Daily
+reminders are sent at most once per user and day, and event alerts at most
+once per audit event. Failed or uncertain SMTP attempts remain visible in
+the delivery counts and are not sent again automatically.

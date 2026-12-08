@@ -134,6 +134,9 @@ export async function loginOrCreateGoogleAccount(
   const displayName = input.displayName.trim() || email.split("@")[0] || "User";
   const [existing] = await db.select().from(users).where(eq(users.email, email)).limit(1);
   if (existing) {
+    if (!existing.emailVerifiedAt) {
+      await db.update(users).set({ emailVerifiedAt: new Date() }).where(eq(users.id, existing.id));
+    }
     return resolveAuthContext(db, existing.id);
   }
 
@@ -148,6 +151,7 @@ export async function loginOrCreateGoogleAccount(
       email,
       displayName,
       passwordHash: null,
+      emailVerifiedAt: new Date(),
     });
     await tx.insert(organizations).values({
       id: organizationId,

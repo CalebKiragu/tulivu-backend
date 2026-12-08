@@ -33,6 +33,7 @@ dev.tulivu.app {
 
 # APIs
 {$API_HOST:api.tulivu.app} {
+	log_skip /api/platforms/meta/callback
 	encode zstd gzip
 	reverse_proxy {$API_UPSTREAM:tulivu-prod-api:8787}
 	header {
@@ -51,6 +52,7 @@ dev.tulivu.app {
 }
 
 {$DEV_API_HOST:dev-api.tulivu.app} {
+	log_skip /api/platforms/meta/callback
 	encode zstd gzip
 	reverse_proxy tulivu-dev-api:8787
 	header {

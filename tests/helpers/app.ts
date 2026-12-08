@@ -53,12 +53,13 @@ export class SessionClient {
     method: InjectOptions["method"],
     url: string,
     payload?: Record<string, unknown>,
+    headers?: Record<string, string>,
   ): Promise<InjectResponse> {
     const response = await this.app.inject({
       method,
       url,
       ...(payload !== undefined ? { payload } : {}),
-      headers: this.cookie ? { cookie: this.cookie } : {},
+      headers: { ...(this.cookie ? { cookie: this.cookie } : {}), ...headers },
     });
 
     const cookies = response.cookies;

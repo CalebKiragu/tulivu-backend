@@ -1,5 +1,6 @@
 import {
   bigserial,
+  boolean,
   index,
   integer,
   jsonb,
@@ -16,6 +17,7 @@ export const users = pgTable("users", {
   email: text("email").notNull().unique(),
   displayName: text("display_name").notNull(),
   passwordHash: text("password_hash"),
+  emailVerifiedAt: timestamp("email_verified_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -526,3 +528,39 @@ export const customerConsents = pgTable(
     uniqueIndex("customer_consents_customer_type_idx").on(table.ownerId, table.customerId, table.type),
   ],
 );
+
+export const metaConnections = pgTable("meta_connections", {
+  organizationId: text("organization_id").primaryKey()
+    .references(() => organizations.id, { onDelete: "cascade" }),
+  token: text("token").notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }),
+  dataAccessExpiresAt: timestamp("data_access_expires_at", { withTimezone: true }),
+  systemUser: boolean("system_user").notNull(),
+  accountId: text("account_id"),
+  reconnectRequired: boolean("reconnect_required").notNull().default(false),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [index("meta_connections_expires_idx").on(table.expiresAt)]);
+
+export const notificationPreferences = pgTable("notification_preferences", {
+  userId: text("user_id").primaryKey().references(() => users.id, { onDelete: "cascade" }),
+  daily: boolean("daily").notNull().default(false),
+  important: boolean("important").notNull().default(false),
+  critical: boolean("critical").notNull().default(false),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const notificationPolicy = pgTable("notification_policy", {
+  id: text("id").primaryKey(),
+  daily: boolean("daily").notNull(),
+  important: boolean("important").notNull(),
+  critical: boolean("critical").notNull(),
+  hour: integer("hour").notNull(),
+});
+
+export const notificationDeliveries = pgTable("notification_deliveries", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  category: text("category").notNull(),
+  status: text("status").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [index("notification_deliveries_created_idx").on(table.createdAt)]);
