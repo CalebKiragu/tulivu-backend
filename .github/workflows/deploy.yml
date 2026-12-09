@@ -57,6 +57,11 @@ jobs:
           DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
           MERCHANT_VERIFICATION_KEY: ${{ secrets.MERCHANT_VERIFICATION_KEY }}
           PAYSTACK_SECRET_KEY: ${{ secrets.PAYSTACK_SECRET_KEY }}
+          META_APP_ID: ${{ vars.META_APP_ID }}
+          META_APP_SECRET: ${{ secrets.META_APP_SECRET }}
+          META_LOGIN_CONFIGURATION_ID: ${{ vars.META_LOGIN_CONFIGURATION_ID }}
+          META_TOKEN_ENCRYPTION_KEY: ${{ secrets.META_TOKEN_ENCRYPTION_KEY }}
+          META_ENABLE_PAUSED_EXECUTION: ${{ vars.META_ENABLE_PAUSED_EXECUTION }}
         run: |
           set -Eeuo pipefail
           : "${DEPLOY_HOST:?Set DEPLOY_HOST in the GitHub environment}"
@@ -75,6 +80,13 @@ jobs:
             fi
             printf 'MERCHANT_VERIFICATION_KEY=%s\nPAYSTACK_SECRET_KEY=%s\n' "$MERCHANT_VERIFICATION_KEY" "$PAYSTACK_SECRET_KEY" |
               ssh "${ssh_opts[@]}" "$DEPLOY_USER@$DEPLOY_HOST"                 'umask 077; target=/home/ubuntu/tulivu-rds/dev/api-checkout.env; temp=$(mktemp "${target}.XXXXXX"); trap "rm -f -- \"$temp\"" EXIT; cat > "$temp"; mv -- "$temp" "$target"'
+          fi
+          if [[ "$DEPLOY_ENV" == dev && -n "$META_APP_ID" && -n "$META_APP_SECRET" && -n "$META_LOGIN_CONFIGURATION_ID" && -n "$META_TOKEN_ENCRYPTION_KEY" ]]; then
+            [[ "$META_APP_ID" =~ ^[0-9]+$ && "$META_LOGIN_CONFIGURATION_ID" =~ ^[0-9]+$ ]]
+            [[ "$META_APP_SECRET" =~ ^[[:alnum:]]+$ && "$META_TOKEN_ENCRYPTION_KEY" =~ ^[a-fA-F0-9]{64}$ ]]
+            [[ "$META_ENABLE_PAUSED_EXECUTION" =~ ^(true|false)?$ ]]
+            printf 'META_APP_ID=%s\nMETA_APP_SECRET=%s\nMETA_LOGIN_CONFIGURATION_ID=%s\nMETA_TOKEN_ENCRYPTION_KEY=%s\nMETA_ENABLE_PAUSED_EXECUTION=%s\nMETA_OAUTH_CALLBACK_URL=https://dev-api.tulivu.app/api/platforms/meta/callback\n'               "$META_APP_ID" "$META_APP_SECRET" "$META_LOGIN_CONFIGURATION_ID" "$META_TOKEN_ENCRYPTION_KEY" "${META_ENABLE_PAUSED_EXECUTION:-false}" |
+              ssh "${ssh_opts[@]}" "$DEPLOY_USER@$DEPLOY_HOST"                 'umask 077; target=/home/ubuntu/tulivu-rds/dev/api-meta.env; temp=$(mktemp "${target}.XXXXXX"); trap "rm -f -- \"$temp\"" EXIT; cat > "$temp"; mv -- "$temp" "$target"'
           fi
           docker save "tulivu-api:github-$GITHUB_SHA" | gzip -1 |
             ssh "${ssh_opts[@]}" "$DEPLOY_USER@$DEPLOY_HOST" 'docker load'

@@ -76,14 +76,16 @@ export function createMetaConnectionService(db: Database, config: MetaConfig) {
     return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8");
   }
 
-  async function graph(path: string, params: Record<string, string>, token?: string): Promise<unknown> {
+  async function graph(path: string, params: Record<string, string>, token?: string, body?: Record<string, unknown>): Promise<unknown> {
     const url = new URL(`https://graph.facebook.com/${version}/${path}`);
     for (const [name, value] of Object.entries(params)) url.searchParams.set(name, value);
     if (token) url.searchParams.set("appsecret_proof", createHmac("sha256", config.appSecret).update(token).digest("hex"));
     let response: Response;
     try {
       response = await fetch(url, {
-        headers: token ? { authorization: `Bearer ${token}` } : {},
+        method: body ? "POST" : "GET",
+        headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body ? { "content-type": "application/json" } : {}) },
+        body: body ? JSON.stringify(body) : undefined,
         signal: AbortSignal.timeout(12_000),
         redirect: "error",
       });
@@ -252,6 +254,44 @@ export function createMetaConnectionService(db: Database, config: MetaConfig) {
         fields: "date_start,date_stop,spend,impressions,inline_link_clicks,actions",
       }, token, insights);
       return { account: metaAccount, rows };
+    }),
+    createPausedSalesCampaign: (organizationId: string, input: {
+      name: string; budgetMinor: number; start: Date; end: Date; pixelId: string; creativeIds: string[];
+      create: (edge: string, callback: () => Promise<string>) => Promise<string>;
+    }) => request(organizationId, async (token, row) => {
+      if (!row.accountId || !/^act_\d+$/.test(row.accountId)) {
+        throw new MetaConnectionError("Select a Meta ad account first.", "meta_account_required", 409);
+      }
+      const { data } = debugResponse.parse(await graph("debug_token", { input_token: token }, `${config.appId}|${config.appSecret}`));
+      if (!data.is_valid || data.app_id !== config.appId ||
+          ![...data.scopes, ...data.granular_scopes.map(({ scope }) => scope)].includes("ads_management")) {
+        throw new MetaConnectionError("Reconnect Meta with permission to manage ads.", "meta_permission_required", 403);
+      }
+      const selected = account.parse(await graph(row.accountId, { fields: "id,name,currency,timezone_name,account_status" }, token));
+      if (selected.currency !== "KES" || selected.account_status !== 1) {
+        throw new MetaConnectionError("Select an active KES Meta ad account.", "meta_account_currency", 409);
+      }
+      const create = (edge: string, payload: Record<string, unknown>, label = edge) => input.create(label, async () =>
+        z.object({ id: z.string().regex(/^\d+$/) }).parse(await graph(`${row.accountId}/${edge}`, {}, token, payload)).id,
+      );
+      const campaignId = await create("campaigns", {
+        name: input.name, objective: "OUTCOME_SALES", special_ad_categories: [], status: "PAUSED",
+      });
+      const adSetId = await create("adsets", {
+        name: `${input.name} · Kenya`, campaign_id: campaignId, lifetime_budget: input.budgetMinor,
+        billing_event: "IMPRESSIONS", optimization_goal: "OFFSITE_CONVERSIONS", bid_strategy: "LOWEST_COST_WITHOUT_CAP",
+        destination_type: "WEBSITE", targeting: { geo_locations: { countries: ["KE"] } },
+        promoted_object: { pixel_id: input.pixelId, custom_event_type: "PURCHASE" },
+        start_time: input.start.toISOString(), end_time: input.end.toISOString(), status: "PAUSED",
+      });
+      const ads: string[] = [];
+      for (const [index, creativeId] of input.creativeIds.entries()) {
+        ads.push(await create("ads", {
+          name: `${input.name} · creative ${index + 1}`, adset_id: adSetId,
+          creative: { creative_id: creativeId }, status: "PAUSED",
+        }, `ad-${index + 1}`));
+      }
+      return { campaignId, adSetId, ads, status: "PAUSED" };
     }),
     async disconnect(organizationId: string) {
       await db.delete(metaConnections).where(eq(metaConnections.organizationId, organizationId));

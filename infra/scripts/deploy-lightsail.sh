@@ -14,9 +14,10 @@ esac
 root=/home/ubuntu/tulivu-rds
 env_file="$root/$environment/api.env"
 runtime_env=(--env-file "$env_file")
-checkout_env="$root/$environment/api-checkout.env"
-if [[ "$environment" == dev && -s "$checkout_env" ]]; then
-  runtime_env+=(--env-file "$checkout_env")
+if [[ "$environment" == dev ]]; then
+  for optional_env in "$root/dev/api-checkout.env" "$root/dev/api-meta.env"; do
+    if [[ -s "$optional_env" ]]; then runtime_env+=(--env-file "$optional_env"); fi
+  done
 fi
 ca="$root/global-bundle.pem"
 assets="/home/ubuntu/tulivu-assets/$environment"

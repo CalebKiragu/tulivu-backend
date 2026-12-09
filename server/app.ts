@@ -1,3 +1,4 @@
+import { externalOperations } from "./db/schema.js";
 import { activeSubaccount, registerStorefrontCheckout } from "./integrations/storefront-checkout.js";
 import { paystackRequest, paystackSecret } from "./integrations/paystack.js";
 import { openVerification, sealVerification, verificationDecision, verificationInput, verificationKey } from "./services/merchant-verification.js";
@@ -57,6 +58,8 @@ import {
 import { createAppContext, type AppContext } from "./context.js";
 import {
   ApprovalError,
+  activeApproval,
+  computeOperationHash,
   approveCampaign,
   invalidateApprovals,
   qualityStaleness,
@@ -1438,6 +1441,98 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
       reply.header("Cache-Control", "no-store");
       const auth = metaAdmin(request);
       return configuredMeta().metrics(auth.organizationId);
+    });
+
+    api.get("/campaigns/:campaignId/meta-execution", async (request, reply) => {
+      const auth = metaAdmin(request);
+      const { campaignId } = request.params as { campaignId: string };
+      await ownedCampaign(db, campaignId, auth.ownerId);
+      const [operation] = await db.select({
+        status: externalOperations.status, result: externalOperations.responseSummaryJson,
+      }).from(externalOperations).where(eq(externalOperations.idempotencyKey, `live-meta:${campaignId}`));
+      return reply.header("Cache-Control", "no-store").send({
+        enabled: Boolean(meta && process.env.META_ENABLE_PAUSED_EXECUTION === "true"), operation,
+      });
+    });
+
+    api.post("/campaigns/:campaignId/meta-execution", { logLevel: "silent" }, async (request, reply) => {
+      const auth = metaWrite(request);
+      const service = configuredMeta();
+      if (process.env.META_ENABLE_PAUSED_EXECUTION !== "true") {
+        throw new ApiError("Real Meta pilot execution is disabled.", "meta_execution_disabled", 503);
+      }
+      const { campaignId } = request.params as { campaignId: string };
+      const id = z.string().regex(/^\d{5,32}$/);
+      const { version, pixelId, creativeIds } = parse(z.object({
+        version: z.number().int().positive(), pixelId: id,
+        creativeIds: z.array(id).min(1).max(5).refine((ids) => new Set(ids).size === ids.length),
+        reviewedAssets: z.literal(true),
+      }), request.body);
+      const campaign = await ownedCampaign(db, campaignId, auth.ownerId);
+      const brief = campaign.briefJson;
+      const start = new Date(`${campaign.startDate}T00:00:00+03:00`);
+      const end = new Date(`${campaign.endDate}T00:00:00+03:00`);
+      const budgetMinor = Math.round(Number(campaign.budgetAmount) * 100);
+      if (campaign.currentVersion !== version || !["approved", "published_demo"].includes(campaign.status)) {
+        throw new ApiError("Approve this campaign version before sending it to Meta.", "approval_required", 409);
+      }
+      if (brief.geography.trim().toLowerCase() !== "kenya" || campaign.objective !== "sales" ||
+          campaign.budgetCurrency !== "KES" || !campaign.channelsJson.includes("meta") ||
+          !Number.isSafeInteger(budgetMinor) || budgetMinor <= 0 || !(start > new Date() && end > start) ||
+          brief.excludedAudiences.trim()) {
+        throw new ApiError("The pilot supports approved Kenya-wide website sales campaigns with KES lifetime budgets, future dates and no audience exclusions.", "meta_pilot_unsupported", 409);
+      }
+      const approval = await activeApproval(db, campaign.id, version);
+      if (!approval || approval.operationHash !== await computeOperationHash(db, campaign, await latestArtifactRows(db, campaign.id))) {
+        throw new ApiError("Approve the current campaign package before executing.", "approval_required", 409);
+      }
+      const operationId = randomUUID();
+      const [claimed] = await db.insert(externalOperations).values({
+        id: operationId, campaignId: campaign.id, ownerId: auth.ownerId, provider: "meta",
+        operationType: "create_paused_sales", idempotencyKey: `live-meta:${campaign.id}`, status: "executing",
+        requestSummaryJson: { version, approvalId: approval.id, creativeIds, pixelId, budgetMinor },
+      }).onConflictDoNothing().returning({ id: externalOperations.id });
+      if (!claimed) throw new ApiError("This campaign already has a real Meta execution record. Check its status before retrying.", "execution_exists", 409);
+
+      const resources: Record<string, string> = {};
+      let pending: string | null = null;
+      const write = (status: string) => db.update(externalOperations).set({
+        status, responseSummaryJson: { resources: { ...resources }, pending },
+        providerResourceId: resources.campaigns ?? null, updatedAt: new Date(),
+      }).where(eq(externalOperations.id, operationId));
+      try {
+        const result = await service.createPausedSalesCampaign(auth.organizationId, {
+          name: campaign.name, budgetMinor, start, end, creativeIds, pixelId,
+          create: async (edge, callback) => {
+            const current = await ownedCampaign(db, campaign.id, auth.ownerId);
+            const grant = await activeApproval(db, campaign.id, version);
+            if (current.currentVersion !== version || grant?.id !== approval.id ||
+                grant.operationHash !== await computeOperationHash(db, current, await latestArtifactRows(db, campaign.id))) {
+              throw new ApiError("Approval changed during execution.", "approval_required", 409);
+            }
+            pending = edge;
+            await write("executing");
+            const resource = await callback();
+            resources[edge] = resource;
+            pending = null;
+            await write("executing");
+            return resource;
+          },
+        });
+        await write("succeeded");
+        await recordAudit(db, {
+          ownerId: auth.ownerId, campaignId, actorType: "user", actorId: auth.userId,
+          eventType: "execution.meta_paused_created", metadata: { operationId, resources },
+        });
+        return reply.header("Cache-Control", "no-store").send(result);
+      } catch (error) {
+        if (!pending && Object.keys(resources).length === 0) {
+          await db.delete(externalOperations).where(eq(externalOperations.id, operationId));
+          throw error;
+        }
+        await write("requires_reconciliation");
+        throw new ApiError("Meta execution may be partial. Check the saved resource IDs and reconcile in Meta before retrying.", "meta_reconcile_required", 502);
+      }
     });
 
     api.post("/platforms/meta/disconnect", async (request) => {

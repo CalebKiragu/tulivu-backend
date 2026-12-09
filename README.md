@@ -281,3 +281,24 @@ page reads the ledger and does not infer success from the browser redirect.
 Before accepting actual identity documents, establish the retention and
 review procedure and malware screening. The pilot supports manual review and
 does not perform automated identity matching.
+
+The staging deploy reads `PAYSTACK_SECRET_KEY` and `MERCHANT_VERIFICATION_KEY`
+from the backend repository's GitHub `dev` environment secrets and delivers
+them to the staging process at runtime. Rerun the deploy after setting the
+test key. The webhook supplies confirmation but a browser redirect alone
+does not mark an order paid.
+
+### Meta paused campaign pilot
+
+Set the `dev` environment variables `META_APP_ID`,
+`META_LOGIN_CONFIGURATION_ID`, and `META_ENABLE_PAUSED_EXECUTION=true`.
+Set the corresponding environment secrets `META_APP_SECRET` and
+`META_TOKEN_ENCRYPTION_KEY`, then redeploy. The login configuration must
+grant `ads_management`. Add
+`https://dev-api.tulivu.app/api/platforms/meta/callback` to its valid redirects.
+
+On an approved Kenya-wide KES sales campaign, an owner or workspace admin
+can submit a purchase pixel and one to five reviewed existing Meta creative
+IDs. The pilot creates paused campaign, ad set, and ad resources. It stores
+the resource IDs and stops on ambiguous provider responses to avoid duplicate
+creation. It does not activate campaigns or upload new creatives.

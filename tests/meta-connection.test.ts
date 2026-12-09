@@ -1,3 +1,7 @@
+import { createDatabase } from "../server/db/client.js";
+import { loadConfig } from "../server/config.js";
+import { createMetaConnectionService } from "../server/integrations/meta-connection.js";
+import { organizations, users } from "../server/db/schema.js";
 import { createHmac } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createTestHarness, SessionClient, type TestHarness } from "./helpers/app.js";
@@ -122,4 +126,46 @@ describe("Meta merchant account linking", () => {
       provider.mockRestore();
     }
   });
+});
+
+it("writes real Meta resources in order and always requests paused status", async () => {
+  const handle = await createDatabase(loadConfig({ nodeEnv: "test", databaseUrl: null, pgliteDir: "memory" }));
+  const userId = "test-pilot-owner";
+  const organizationId = "test-pilot-organization";
+  const api = createMetaConnectionService(handle.db, config);
+  const writes: { path: string; body: Record<string, unknown> }[] = [];
+  const provider = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, options) => {
+    const url = new URL(String(input));
+    if (options?.method === "POST") {
+      writes.push({ path: url.pathname, body: JSON.parse(String(options.body)) });
+      return Response.json({ id: String(10001 + writes.length - 1) });
+    }
+    if (url.pathname.endsWith("/oauth/access_token")) return Response.json({ access_token: "mock-token" });
+    if (url.pathname.endsWith("/debug_token")) return Response.json({ data: {
+      app_id: config.appId, is_valid: true, type: "USER", user_id: "789", scopes: ["ads_management"],
+    } });
+    if (url.pathname.endsWith("/me/adaccounts")) return Response.json({ data: [adAccount] });
+    if (url.pathname.endsWith("/act_987")) return Response.json(adAccount);
+    throw new Error("Unexpected Meta request");
+  });
+  try {
+    await handle.db.insert(users).values({ id: userId, email: "pilot@example.com", displayName: "Pilot" });
+    await handle.db.insert(organizations).values({ id: organizationId, ownerId: userId, name: "Pilot", slug: "pilot" });
+    await api.connect(organizationId, "code");
+    await api.selectAccount(organizationId, "act_987");
+    const recorded: string[] = [];
+    const result = await api.createPausedSalesCampaign(organizationId, {
+      name: "Pilot sales", budgetMinor: 250000, start: new Date("2030-01-01T00:00:00Z"),
+      end: new Date("2030-01-08T00:00:00Z"), pixelId: "123456", creativeIds: ["987654"],
+      create: (edge, callback) => { recorded.push(edge); return callback(); },
+    });
+    expect(recorded).toEqual(["campaigns", "adsets", "ad-1"]);
+    expect(writes.every(({ body }) => body.status === "PAUSED")).toBe(true);
+    expect(writes[1]?.body).toMatchObject({ campaign_id: "10001", lifetime_budget: 250000, targeting: { geo_locations: { countries: ["KE"] } } });
+    expect(writes[2]?.body).toMatchObject({ adset_id: "10002", creative: { creative_id: "987654" } });
+    expect(result).toMatchObject({ campaignId: "10001", adSetId: "10002", ads: ["10003"], status: "PAUSED" });
+  } finally {
+    provider.mockRestore();
+    await handle.close();
+  }
 });
