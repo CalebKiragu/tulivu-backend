@@ -28,6 +28,10 @@ it("links a Google Ads account with PKCE and isolates the selected customer", as
     if (url.pathname.endsWith("customers:listAccessibleCustomers")) {
       return Response.json({ resourceNames: ["customers/1112223333"] });
     }
+    if (String(options?.body).includes("LAST_7_DAYS")) return Response.json({ results: [{
+      customer: { currencyCode: "KES" }, segments: { date: "2026-12-08" },
+      metrics: { impressions: "100", clicks: "12", costMicros: "25000000", conversions: 2 },
+    }] });
     if (url.pathname.includes("1112223333/googleAds:search")) return Response.json({
       results: [{ customer: { id: "1112223333", currencyCode: "KES", status: "ENABLED" } }],
     });
@@ -58,6 +62,10 @@ it("links a Google Ads account with PKCE and isolates the selected customer", as
     expect((await first.request("PUT", `${route}/customer`, { customerId: "1112223334" }, { origin: frontendUrl })).statusCode).toBe(403);
     expect((await first.request("PUT", `${route}/customer`, { customerId: "1112223333" }, { origin: frontendUrl })).statusCode).toBe(200);
     expect((await first.get(route)).json().customerId).toBe("1112223333");
+    expect((await first.get(`${route}/metrics`)).json()).toMatchObject({
+      currency: "KES", rows: [{ day: "2026-12-08", impressions: 100, clicks: 12, costMicros: 25000000, conversions: 2 }],
+    });
+
     expect((await first.request("POST", `${route}/disconnect`, {}, { origin: frontendUrl })).statusCode).toBe(204);
     expect((await first.get(route)).json().connected).toBe(false);
   } finally {

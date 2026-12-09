@@ -1495,6 +1495,10 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
       const auth = googleOwner(request);
       return reply.header("Cache-Control", "no-store").send({ customers: await configuredGoogleAds().customers(auth.organizationId) });
     });
+    api.get("/platforms/google-ads/metrics", async (request, reply) => {
+      const auth = googleOwner(request);
+      return reply.header("Cache-Control", "no-store").send(await configuredGoogleAds().metrics(auth.organizationId));
+    });
     api.put("/platforms/google-ads/customer", async (request, reply) => {
       const auth = googleOwner(request, true);
       const { customerId } = parse(z.object({ customerId: z.string().regex(/^\d{10}$/) }), request.body);

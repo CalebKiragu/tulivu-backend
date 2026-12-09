@@ -123,6 +123,35 @@ export function createGoogleAdsService(db: Database, config: AppConfig) {
       if (!updated) throw new GoogleAdsError("Connection changed. Select the account again.", 409);
       return { customerId };
     },
+    async metrics(org: string) {
+      const { row, accessToken } = await token(org);
+      if (!row.customerId) throw new GoogleAdsError("Select a Google Ads account first.", 409);
+      const resource = `customers/${row.customerId}/googleAds:search`;
+      const stats = z.object({
+        results: z.array(z.object({
+          customer: z.object({ currencyCode: z.string() }),
+          metrics: z.object({
+            impressions: z.string().regex(/^\d+$/).optional(), clicks: z.string().regex(/^\d+$/).optional(),
+            costMicros: z.string().regex(/^\d+$/).optional(), conversions: z.number().finite().optional(),
+          }),
+          segments: z.object({ date: z.string().date() }),
+        })).default([]),
+      }).parse(await call(accessToken, resource, {
+        query: "SELECT customer.currency_code, segments.date, metrics.impressions, metrics.clicks, metrics.cost_micros, metrics.conversions FROM customer WHERE segments.date DURING LAST_7_DAYS ORDER BY segments.date",
+      }));
+      const current = await get(org);
+      if (current?.credentialId !== row.credentialId || current.customerId !== row.customerId) {
+        throw new GoogleAdsError("Google Ads account changed. Refresh to view the current report.", 409);
+      }
+      return {
+        customerId: row.customerId, currency: stats.results[0]?.customer.currencyCode ?? null,
+        rows: stats.results.map(({ segments, metrics }) => ({
+          day: segments.date, impressions: Number(metrics.impressions ?? 0), clicks: Number(metrics.clicks ?? 0),
+          costMicros: Number(metrics.costMicros ?? 0), conversions: metrics.conversions ?? 0,
+        })),
+        asOf: new Date().toISOString(),
+      };
+    },
     async createPaused(org: string, input: Omit<GoogleSearchCampaign, "customerId" | "managerId" | "locationIds">, beforeMutation: () => Promise<void>) {
       const { row, accessToken } = await token(org);
       const customerId = row.customerId;
