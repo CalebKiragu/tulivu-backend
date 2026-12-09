@@ -20,6 +20,16 @@
 			header_down -Set-Cookie
 		}
 	}
+	@checkout {
+		method POST
+		path_regexp checkout ^/api/storefronts/[a-z0-9-]+/checkout$
+	}
+	handle @checkout {
+		request_header -Cookie
+		reverse_proxy {args[0]} {
+			header_down -Set-Cookie
+		}
+	}
 	handle /api/* {
 		respond 404
 	}

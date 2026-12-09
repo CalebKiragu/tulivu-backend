@@ -71,6 +71,13 @@
       "when": 1796796401751,
       "tag": "0009_storefront_hostnames",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1796797992001,
+      "tag": "0010_merchant_payments",
+      "breakpoints": true
     }
   ]
 }

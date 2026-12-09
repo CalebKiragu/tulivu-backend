@@ -55,6 +55,8 @@ jobs:
         env:
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          MERCHANT_VERIFICATION_KEY: ${{ secrets.MERCHANT_VERIFICATION_KEY }}
+          PAYSTACK_SECRET_KEY: ${{ secrets.PAYSTACK_SECRET_KEY }}
         run: |
           set -Eeuo pipefail
           : "${DEPLOY_HOST:?Set DEPLOY_HOST in the GitHub environment}"
@@ -66,6 +68,14 @@ jobs:
           printf '%s\n' "$DEPLOY_SSH_KEY" > "$work/identity"
           printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$work/known_hosts"
           ssh_opts=(-i "$work/identity" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$work/known_hosts" -o ConnectTimeout=15)
+          if [[ "$DEPLOY_ENV" == dev && -n "$MERCHANT_VERIFICATION_KEY" ]]; then
+            [[ "$MERCHANT_VERIFICATION_KEY" =~ ^[a-fA-F0-9]{64}$ ]]
+            if [[ -n "$PAYSTACK_SECRET_KEY" ]]; then
+              [[ "$PAYSTACK_SECRET_KEY" =~ ^sk_test_[[:alnum:]]+$ ]]
+            fi
+            printf 'MERCHANT_VERIFICATION_KEY=%s\nPAYSTACK_SECRET_KEY=%s\n' "$MERCHANT_VERIFICATION_KEY" "$PAYSTACK_SECRET_KEY" |
+              ssh "${ssh_opts[@]}" "$DEPLOY_USER@$DEPLOY_HOST"                 'umask 077; target=/home/ubuntu/tulivu-rds/dev/api-checkout.env; temp=$(mktemp "${target}.XXXXXX"); trap "rm -f -- \"$temp\"" EXIT; cat > "$temp"; mv -- "$temp" "$target"'
+          fi
           docker save "tulivu-api:github-$GITHUB_SHA" | gzip -1 |
             ssh "${ssh_opts[@]}" "$DEPLOY_USER@$DEPLOY_HOST" 'docker load'
           ssh "${ssh_opts[@]}" "$DEPLOY_USER@$DEPLOY_HOST" "bash -s -- $DEPLOY_ENV $GITHUB_SHA" < infra/scripts/deploy-lightsail.sh

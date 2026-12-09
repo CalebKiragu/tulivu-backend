@@ -259,3 +259,25 @@ the storefront-only API routes before setting the web repo
 Production needs a separate `*.tulivu.app` certificate and equivalent
 production-only ingress rule. Online payments are independent of storefront
 publication.
+
+### Staging merchant verification and Paystack
+
+The merchant owner can submit a registered Kenyan sole proprietorship or
+company from **Businesses → Storefront → Verify business for payments**.
+Set `MERCHANT_VERIFICATION_KEY` to a dedicated, backed-up 32-byte hex
+encryption key at runtime. Never send it to the browser. Use synthetic PDFs
+in staging. Reviewers use the platform admin dashboard to inspect the
+required documents and request changes or approve a verified KES Paystack
+subaccount. Subaccount name and status are checked with Paystack at approval.
+
+Set `PAYSTACK_SECRET_KEY` to a Paystack test key for staging. Configure
+`https://dev-api.tulivu.app/api/payments/paystack/webhook` as the test webhook.
+Staging rejects live keys. Production live credentials also require the
+explicit `PAYSTACK_ALLOW_LIVE=true` runtime switch. The checkout uses the
+published product price in minor units, a verified merchant subaccount,
+and the provider's signed webhook and verification response. The return
+page reads the ledger and does not infer success from the browser redirect.
+
+Before accepting actual identity documents, establish the retention and
+review procedure and malware screening. The pilot supports manual review and
+does not perform automated identity matching.

@@ -594,3 +594,30 @@ export const storefronts = pgTable("storefronts", {
   revision: integer("revision").notNull().default(1),
   publishedAt: timestamp("published_at", { withTimezone: true }),
 });
+
+export const merchantVerifications = pgTable("merchant_verifications", {
+  businessId: text("business_id").primaryKey().references(() => businesses.id, { onDelete: "cascade" }),
+  id: text("id").notNull().unique(),
+  status: text("status").notNull(),
+  businessType: text("business_type").notNull(),
+  legalName: text("legal_name").notNull(),
+  submittedBy: text("submitted_by").notNull(),
+  submittedAt: timestamp("submitted_at", { withTimezone: true }).notNull().defaultNow(),
+  encryptedDetails: text("encrypted_details").notNull(),
+  reviewedBy: text("reviewed_by"),
+  reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
+  reviewNote: text("review_note"),
+  paystackSubaccount: text("paystack_subaccount"),
+}, (table) => [index("merchant_verifications_status_idx").on(table.status, table.submittedAt)]);
+
+export const storefrontPayments = pgTable("storefront_payments", {
+  reference: text("reference").primaryKey(),
+  businessId: text("business_id").notNull().references(() => businesses.id, { onDelete: "restrict" }),
+  product: text("product").notNull(),
+  amountMinor: integer("amount_minor").notNull(),
+  currency: text("currency").notNull(),
+  subaccount: text("subaccount").notNull(),
+  status: text("status").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  paidAt: timestamp("paid_at", { withTimezone: true }),
+});

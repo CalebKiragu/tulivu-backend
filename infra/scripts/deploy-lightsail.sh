@@ -13,6 +13,11 @@ esac
 
 root=/home/ubuntu/tulivu-rds
 env_file="$root/$environment/api.env"
+runtime_env=(--env-file "$env_file")
+checkout_env="$root/$environment/api-checkout.env"
+if [[ "$environment" == dev && -s "$checkout_env" ]]; then
+  runtime_env+=(--env-file "$checkout_env")
+fi
 ca="$root/global-bundle.pem"
 assets="/home/ubuntu/tulivu-assets/$environment"
 image="tulivu-api:github-$revision"
@@ -53,7 +58,7 @@ trap rollback ERR
 docker stop -t 30 "$app" >/dev/null
 docker rename "$app" "$previous"
 docker run -d --name "$app" --restart unless-stopped --init --network tulivu \
-  --env-file "$env_file" --env AUTH_MODE=required --publish "127.0.0.1:$port:8787" \
+  "${runtime_env[@]}" --env AUTH_MODE=required --publish "127.0.0.1:$port:8787" \
   --volume "$assets:/opt/tulivu-assets" --volume "$ca:/cert/rds.pem:ro" \
   --health-cmd "node -e \"fetch('http://127.0.0.1:8787/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\"" \
   --health-interval 10s --health-timeout 5s --health-retries 5 "$image" >/dev/null

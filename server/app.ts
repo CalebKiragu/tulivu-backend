@@ -1,3 +1,7 @@
+import { activeSubaccount, registerStorefrontCheckout } from "./integrations/storefront-checkout.js";
+import { paystackRequest, paystackSecret } from "./integrations/paystack.js";
+import { openVerification, sealVerification, verificationDecision, verificationInput, verificationKey } from "./services/merchant-verification.js";
+import { merchantVerifications } from "./db/schema.js";
 import { changePublication, claimHostname, getPublishedStorefront, saveStorefront } from "./services/storefronts.js";
 import { storefronts } from "./db/schema.js";
 import { readAdminDashboard } from "./services/admin.js";
@@ -335,8 +339,13 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
     reply.header("Vary", "Origin");
     const published = /^[a-z0-9-]{1,96}$/.test(slug) ? await getPublishedStorefront(db, slug) : null;
     if (!published) return reply.header("Cache-Control", "no-store").code(404).send({ error: "Storefront not found." });
-    return reply.header("Cache-Control", "public, max-age=30, s-maxage=30").send(published);
+    const { settlementStatus, ...page } = published;
+    return reply.header("Cache-Control", "public, max-age=30, s-maxage=30").send({
+      ...page, checkoutEnabled: settlementStatus === "approved" && Boolean(paystackSecret(config.isProduction && config.frontendUrl === "https://tulivu.app")),
+    });
   });
+
+  registerStorefrontCheckout(app, db, config);
 
   const publicAuthPaths = new Set([
     "/api/health",
@@ -665,6 +674,41 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
           .where(and(eq(storefronts.businessId, business.id), eq(storefronts.revision, revision))).returning();
       if (!row) throw new ApiError("The storefront changed. Reload before saving again.", "storefront_conflict", 409);
       return reply.header("Cache-Control", "no-store").send(row);
+    });
+
+    api.get("/businesses/:businessId/verification", async (request, reply) => {
+      const { auth, business } = await storefrontBusiness(request);
+      if (auth.role !== "owner") throw new ApiError("The workspace owner can manage verification.", "forbidden", 403);
+      const [item] = await db.select({
+        status: merchantVerifications.status, note: merchantVerifications.reviewNote,
+      }).from(merchantVerifications).where(eq(merchantVerifications.businessId, business.id));
+      return reply.header("Cache-Control", "no-store").send({ enabled: Boolean(verificationKey()), ...item });
+    });
+
+    api.post("/businesses/:businessId/verification", { bodyLimit: 2_110_000, logLevel: "silent" }, async (request, reply) => {
+      const { auth, business } = await storefrontBusiness(request, true);
+      if (auth.role !== "owner") throw new ApiError("The workspace owner can submit verification.", "forbidden", 403);
+      const key = verificationKey();
+      if (!key) throw new ApiError("Secure document upload is unavailable.", "verification_unavailable", 503);
+      const input = verificationInput.safeParse(request.body);
+      if (!input.success) throw new ApiError("Check the legal details and required PDF documents.", "verification_invalid", 400);
+      const id = randomUUID();
+      const patch = {
+        id, status: "pending", businessType: input.data.businessType, legalName: input.data.legalName,
+        submittedBy: auth.userId, submittedAt: new Date(), encryptedDetails: sealVerification(key, id, input.data),
+        reviewNote: null, reviewedAt: null, reviewedBy: null, paystackSubaccount: null,
+      };
+      await db.transaction(async (tx) => {
+        const [row] = await tx.insert(merchantVerifications).values({ businessId: business.id, ...patch })
+          .onConflictDoUpdate({ target: merchantVerifications.businessId, set: patch,
+            setWhere: eq(merchantVerifications.status, "changes_requested") }).returning({ id: merchantVerifications.id });
+        if (!row) throw new ApiError("A verification is already on file.", "verification_conflict", 409);
+        await recordAudit(tx, {
+          ownerId: auth.ownerId, actorType: "user", actorId: auth.userId,
+          eventType: "merchant.verification_submitted", metadata: { verificationId: id, businessId: business.id },
+        });
+      });
+      return reply.header("Cache-Control", "no-store").code(201).send({ status: "pending" });
     });
 
     api.post("/businesses/:businessId/storefront/hostname", async (request, reply) => {
@@ -1209,6 +1253,86 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
       notificationOrigin(request);
       return savePolicy(db, parse(policyInput, request.body));
     });
+    api.get("/admin/merchant-verifications", async (request, reply) => {
+      platformAdmin(request);
+      const rows = await db.select({
+        id: merchantVerifications.id, legalName: merchantVerifications.legalName, businessType: merchantVerifications.businessType,
+        status: merchantVerifications.status, submittedAt: merchantVerifications.submittedAt,
+      }).from(merchantVerifications).orderBy(desc(merchantVerifications.submittedAt)).limit(50);
+      return reply.header("Cache-Control", "no-store").send({ rows });
+    });
+
+    async function reviewedMerchant(request: FastifyRequest) {
+      const actor = platformAdmin(request);
+      const { id } = request.params as { id: string };
+      const [item] = await db.select().from(merchantVerifications).where(eq(merchantVerifications.id, id));
+      if (!item) throw new ApiError("Verification not found.", "not_found", 404);
+      return { actor, item };
+    }
+
+    api.get("/admin/merchant-verifications/:id", { logLevel: "silent" }, async (request, reply) => {
+      const { item } = await reviewedMerchant(request);
+      const key = verificationKey();
+      if (!key) throw new ApiError("Verification documents are unavailable.", "verification_unavailable", 503);
+      const { documents, ...details } = openVerification(key, item.id, item.encryptedDetails);
+      return reply.header("Cache-Control", "no-store").send({ details, documents: Object.keys(documents) });
+    });
+
+    api.get("/admin/merchant-verifications/:id/documents/:type", { logLevel: "silent" }, async (request, reply) => {
+      const { actor, item } = await reviewedMerchant(request);
+      const { type } = parse(z.object({ type: z.enum(["identity", "registration", "directors"]) }), request.params);
+      const key = verificationKey();
+      if (!key) throw new ApiError("Verification documents are unavailable.", "verification_unavailable", 503);
+      const document = openVerification(key, item.id, item.encryptedDetails).documents[type];
+      if (!document) throw new ApiError("Document not found.", "not_found", 404);
+      const business = await db.query.businesses.findFirst({ where: eq(businesses.id, item.businessId) });
+      if (business) await recordAudit(db, {
+        ownerId: business.ownerId, actorType: "user", actorId: actor,
+        eventType: "merchant.verification_document_read", metadata: { verificationId: item.id, type },
+      });
+      return reply.header("Cache-Control", "no-store").header("Content-Disposition", `attachment; filename="${type}.pdf"`)
+        .type("application/octet-stream").send(Buffer.from(document, "base64"));
+    });
+
+    api.post("/admin/merchant-verifications/:id", { logLevel: "silent" }, async (request, reply) => {
+      const { actor, item } = await reviewedMerchant(request);
+      if (!request.headers.origin || ![config.frontendUrl, ...config.corsOrigins].includes(request.headers.origin)) {
+        throw new ApiError("Open the platform dashboard to review a merchant.", "invalid_origin", 403);
+      }
+      const input = parse(verificationDecision, request.body);
+      const expected = input.decision === "suspended" ? "approved" : "pending";
+      if (item.status !== expected) throw new ApiError("Verification already changed.", "verification_conflict", 409);
+      if (input.decision === "approved") {
+        const secret = paystackSecret(config.isProduction && config.frontendUrl === "https://tulivu.app");
+        if (!secret) throw new ApiError("Paystack must be configured before approving settlement.", "paystack_unavailable", 503);
+        let matched = false;
+        try {
+          const data = activeSubaccount.safeParse(await paystackRequest(secret, `subaccount/${input.subaccount}`));
+          const key = verificationKey();
+          const details = key ? openVerification(key, item.id, item.encryptedDetails) : null;
+          const normalize = (value: string) => value.normalize("NFKC").trim().toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+          const names = details ? [details.legalName, ...(details.businessType === "sole_proprietor" ? [details.representativeName] : [])] : [];
+          matched = data.success && data.data.subaccount_code === input.subaccount &&
+            names.some((name) => normalize(name) === normalize(data.data.account_name));
+        } catch { /* Leave settlement disabled when provider verification fails. */ }
+        if (!matched) throw new ApiError("Paystack did not confirm an active, verified KES subaccount.", "paystack_unverified", 409);
+      }
+      await db.transaction(async (tx) => {
+        const [updated] = await tx.update(merchantVerifications).set({
+          status: input.decision, reviewedAt: new Date(), reviewedBy: actor,
+          reviewNote: input.decision === "approved" ? null : input.note,
+          paystackSubaccount: input.decision === "approved" ? input.subaccount : null,
+        }).where(and(eq(merchantVerifications.id, item.id), eq(merchantVerifications.status, expected)))
+          .returning({ id: merchantVerifications.id });
+        if (!updated) throw new ApiError("Verification already changed.", "verification_conflict", 409);
+        await recordAudit(tx, {
+          ownerId: item.submittedBy, actorType: "user", actorId: actor,
+          eventType: "merchant.verification_reviewed", metadata: { verificationId: item.id, status: input.decision },
+        });
+      });
+      return reply.header("Cache-Control", "no-store").send({ status: input.decision });
+    });
+
     api.get("/admin/announcements", async (request, reply) => {
       platformAdmin(request);
       reply.header("Cache-Control", "no-store");
