@@ -7,6 +7,7 @@ interface AuthPayload {
     organizationId: string;
     ownerId: string;
     role: string;
+    tourPending: boolean;
     user: { email: string; displayName: string };
     organization: { name: string; slug: string; timezone: string };
   };
@@ -16,7 +17,7 @@ let harness: TestHarness;
 let anonymous: SessionClient;
 
 beforeAll(async () => {
-  harness = await createTestHarness({ authMode: "required" });
+  harness = await createTestHarness({ authMode: "required", frontendUrl: "https://tulivu.app" });
   anonymous = new SessionClient(harness.app);
 });
 
@@ -53,11 +54,18 @@ describe("authentication acceptance", () => {
     expect(registered.statusCode).toBe(201);
     const registeredBody = bodyOf<AuthPayload>(registered).auth;
     expect(registeredBody.role).toBe("owner");
+    expect(registeredBody.tourPending).toBe(true);
     expect(registeredBody.ownerId).toBe(registeredBody.userId);
 
     const me = await owner.get("/api/auth/me");
     expect(me.statusCode).toBe(200);
     expect(bodyOf<AuthPayload>(me).auth.user.email).toBe("owner@example.com");
+
+    const dismiss = "/api/auth/product-tour/dismiss";
+    expect((await anonymous.post(dismiss)).statusCode).toBe(401);
+    expect((await owner.post(dismiss)).statusCode).toBe(403);
+    expect((await owner.request("POST", dismiss, {}, { origin: "https://tulivu.app" })).statusCode).toBe(204);
+    expect((await owner.get("/api/auth/me")).json().auth.tourPending).toBe(false);
 
     const reset = await owner.post("/api/demo/reset");
     expect(reset.statusCode).toBe(403);

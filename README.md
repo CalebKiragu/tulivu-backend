@@ -217,3 +217,113 @@ that differs from the callback subject may require support. When a request
 needs manual review, use the confirmation code and verify the merchant's
 authority before disconnecting the affected workspace and reviewing any
 remaining Meta data. Support requests go to `hello@tulivu.app`.
+
+### Storefront pilot and capacity checks
+
+The owner or admin can open **Businesses → Storefront**, save a draft and
+publish it to the frontend at `/shop/:slug`. Publication copies the saved
+content into a separate snapshot. Updating the draft does not modify the
+public snapshot. Unknown storefronts are uncached, and successful public
+reads can be cached for 30 seconds. Allow for that cache window on unpublish.
+
+To exercise the public read path on an isolated load environment, create a
+published test storefront and use the included k6 scenario:
+
+```sh
+BASE_URL=https://api.load.example.com STOREFRONT_SLUG=published-fixture PEAK_VUS=100 k6 run scripts/load/storefront.js
+```
+
+Increase the target in stages and record p95 latency, error and throttle
+rates, origin CPU/memory, cache hit rate and database pool utilization.
+A passing storefront scenario measures that read path. A 10,000-concurrent-user
+release also needs authenticated traffic, publication writes and background
+workers represented in the workload, with separate provider-quota and
+backup/restore validation. Run on isolated infrastructure with database
+and traffic characteristics representative of the intended release.
+
+### Staging storefront subdomains
+
+The merchant can claim one stable hostname per storefront. The existing
+`/shop/:slug` remains a working public link and redirects to the claimed
+address once wildcard hosting is enabled. Only a published snapshot is
+served at either address. The database rejects exact and normalized
+lookalikes, including variants of reserved service names.
+
+For a staging deployment, point `*.dev.tulivu.app` at the ingress, supply an
+automatically renewed DNS-validated certificate for that wildcard, and mount
+its private key and certificate at the paths in
+`infra/caddy/storefronts.caddy`. Mount the snippet and import it from Caddy's
+main config. Validate the configuration before reloading, then check TLS and
+the storefront-only API routes before setting the web repo
+`STOREFRONT_DEV_DOMAIN` Actions variable to `dev.tulivu.app` and redeploying.
+Production needs a separate `*.tulivu.app` certificate and equivalent
+production-only ingress rule. Online payments are independent of storefront
+publication.
+
+### Staging merchant verification and Paystack
+
+The merchant owner can submit a registered Kenyan sole proprietorship or
+company from **Businesses → Storefront → Verify business for payments**.
+Set `MERCHANT_VERIFICATION_KEY` to a dedicated, backed-up 32-byte hex
+encryption key at runtime. Never send it to the browser. Use synthetic PDFs
+in staging. Reviewers use the platform admin dashboard to inspect the
+required documents and request changes or approve a verified KES Paystack
+subaccount. Subaccount name and status are checked with Paystack at approval.
+
+Set `PAYSTACK_SECRET_KEY` to a Paystack test key for staging. Configure
+`https://dev-api.tulivu.app/api/payments/paystack/webhook` as the test webhook.
+Staging rejects live keys. Production live credentials also require the
+explicit `PAYSTACK_ALLOW_LIVE=true` runtime switch. The checkout uses the
+published product price in minor units, a verified merchant subaccount,
+and the provider's signed webhook and verification response. The return
+page reads the ledger and does not infer success from the browser redirect.
+
+Before accepting actual identity documents, establish the retention and
+review procedure and malware screening. The pilot supports manual review and
+does not perform automated identity matching.
+
+The staging deploy reads `PAYSTACK_SECRET_KEY` and `MERCHANT_VERIFICATION_KEY`
+from the backend repository's GitHub `dev` environment secrets and delivers
+them to the staging process at runtime. Rerun the deploy after setting the
+test key. The webhook supplies confirmation but a browser redirect alone
+does not mark an order paid.
+
+### Meta paused campaign pilot
+
+Set the `dev` environment variables `META_APP_ID`,
+`META_LOGIN_CONFIGURATION_ID`, and `META_ENABLE_PAUSED_EXECUTION=true`.
+Set the corresponding environment secrets `META_APP_SECRET` and
+`META_TOKEN_ENCRYPTION_KEY`, then redeploy. The login configuration must
+grant `ads_management`. Add
+`https://dev-api.tulivu.app/api/platforms/meta/callback` to its valid redirects.
+
+On an approved Kenya-wide KES sales campaign, an owner or workspace admin
+can submit a purchase pixel and one to five reviewed existing Meta creative
+IDs. The pilot creates paused campaign, ad set, and ad resources. It stores
+the resource IDs and stops on ambiguous provider responses to avoid duplicate
+creation. It does not activate campaigns or upload new creatives.
+
+For the same pilot, `META_ENABLE_DELIVERY=true` separately enables activation.
+A workspace owner or admin must confirm activation and the current approved
+version must still match. Ad set and ads are activated while their parent is
+paused, and the parent is activated last. Pausing the parent remains available
+when activation is disabled. Do not enable activation for a shared test
+account that could incur unapproved spend.
+
+### Google Ads Search pilot
+
+Add `https://dev-api.tulivu.app/api/platforms/google-ads/callback` to the
+Google Ads OAuth client. The client must be authorized for the Ads scope.
+Set the backend GitHub dev variable `GOOGLE_ADS_CLIENT_ID` and secrets
+`GOOGLE_ADS_CLIENT_SECRET`, `GOOGLE_ADS_DEVELOPER_TOKEN`, and
+`GOOGLE_ADS_ENCRYPTION_KEY` (dedicated 32-byte hex key). To allow paused writes,
+set `GOOGLE_ADS_ENABLE_PAUSED_EXECUTION=true` and redeploy.
+
+A workspace owner or admin connects Google Ads in Settings and picks an
+active client account they access directly. On an approved Kenya-wide KES
+campaign, the pilot validates and atomically creates a paused Search campaign
+with the approved destination and budget. It supports directly accessible
+client accounts. Manager-account access is outside this pilot. To allow active
+delivery, also set `GOOGLE_ADS_ENABLE_DELIVERY=true`. Activation requires an
+approved Google-only campaign and checks the provider-side total budget.
+The owner or admin can pause the campaign independently of the activation flag.

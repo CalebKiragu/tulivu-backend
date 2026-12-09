@@ -50,6 +50,41 @@
       "when": 1796725338998,
       "tag": "0006_meta_privacy",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1796794808295,
+      "tag": "0007_storefronts",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1796795968430,
+      "tag": "0008_product_tour",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1796796401751,
+      "tag": "0009_storefront_hostnames",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1796797992001,
+      "tag": "0010_merchant_payments",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1796800234382,
+      "tag": "0011_google_ads_connections",
+      "breakpoints": true
     }
   ]
 }

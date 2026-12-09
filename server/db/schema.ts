@@ -18,6 +18,7 @@ export const users = pgTable("users", {
   displayName: text("display_name").notNull(),
   passwordHash: text("password_hash"),
   emailVerifiedAt: timestamp("email_verified_at", { withTimezone: true }),
+  tourPending: boolean("tour_pending").notNull().default(false),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -581,4 +582,50 @@ export const metaDeletionReceipts = pgTable("meta_deletion_receipts", {
   code: text("code").primaryKey(),
   status: text("status").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const storefronts = pgTable("storefronts", {
+  businessId: text("business_id").primaryKey().references(() => businesses.id, { onDelete: "cascade" }),
+  slug: text("slug").notNull().unique(),
+  hostnameSlug: text("hostname_slug").unique(),
+  hostnameKey: text("hostname_key").unique(),
+  draft: jsonb("draft").notNull(),
+  published: jsonb("published"),
+  revision: integer("revision").notNull().default(1),
+  publishedAt: timestamp("published_at", { withTimezone: true }),
+});
+
+export const merchantVerifications = pgTable("merchant_verifications", {
+  businessId: text("business_id").primaryKey().references(() => businesses.id, { onDelete: "cascade" }),
+  id: text("id").notNull().unique(),
+  status: text("status").notNull(),
+  businessType: text("business_type").notNull(),
+  legalName: text("legal_name").notNull(),
+  submittedBy: text("submitted_by").notNull(),
+  submittedAt: timestamp("submitted_at", { withTimezone: true }).notNull().defaultNow(),
+  encryptedDetails: text("encrypted_details").notNull(),
+  reviewedBy: text("reviewed_by"),
+  reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
+  reviewNote: text("review_note"),
+  paystackSubaccount: text("paystack_subaccount"),
+}, (table) => [index("merchant_verifications_status_idx").on(table.status, table.submittedAt)]);
+
+export const storefrontPayments = pgTable("storefront_payments", {
+  reference: text("reference").primaryKey(),
+  businessId: text("business_id").notNull().references(() => businesses.id, { onDelete: "restrict" }),
+  product: text("product").notNull(),
+  amountMinor: integer("amount_minor").notNull(),
+  currency: text("currency").notNull(),
+  subaccount: text("subaccount").notNull(),
+  status: text("status").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  paidAt: timestamp("paid_at", { withTimezone: true }),
+});
+
+export const googleAdsConnections = pgTable("google_ads_connections", {
+  organizationId: text("organization_id").primaryKey().references(() => organizations.id, { onDelete: "cascade" }),
+  credentialId: text("credential_id").notNull(),
+  refreshToken: text("refresh_token").notNull(),
+  customerId: text("customer_id"),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });

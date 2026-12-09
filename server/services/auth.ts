@@ -22,6 +22,7 @@ export interface AuthContext {
   organizationId: string;
   ownerId: string;
   role: OrgRole;
+  tourPending: boolean;
   user: { id: string; email: string; displayName: string };
   organization: { id: string; name: string; slug: string; timezone: string; ownerId: string };
 }
@@ -93,6 +94,7 @@ export async function registerAccount(
       email,
       displayName,
       passwordHash: hashPassword(input.password),
+      tourPending: true,
     });
     await tx.insert(organizations).values({
       id: organizationId,
@@ -115,6 +117,7 @@ export async function registerAccount(
     organizationId,
     ownerId: userId,
     role: "owner",
+    tourPending: true,
     user: { id: userId, email, displayName },
     organization: {
       id: organizationId,
@@ -152,6 +155,7 @@ export async function loginOrCreateGoogleAccount(
       displayName,
       passwordHash: null,
       emailVerifiedAt: new Date(),
+      tourPending: true,
     });
     await tx.insert(organizations).values({
       id: organizationId,
@@ -174,6 +178,7 @@ export async function loginOrCreateGoogleAccount(
     organizationId,
     ownerId: userId,
     role: "owner",
+    tourPending: true,
     user: { id: userId, email, displayName },
     organization: {
       id: organizationId,
@@ -221,6 +226,7 @@ export async function resolveAuthContext(
     organizationId: selected.organization.id,
     ownerId: selected.organization.ownerId,
     role: selected.role,
+    tourPending: selected.user.tourPending,
     user: {
       id: selected.user.id,
       email: selected.user.email,
