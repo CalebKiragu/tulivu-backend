@@ -553,6 +553,15 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
     });
 
     /* -------------------------------- businesses ------------------------------ */
+    api.post("/auth/product-tour/dismiss", async (request, reply) => {
+      if (!request.authContext) throw new AuthError("Sign in to continue.", "unauthorized", 401);
+      if (!request.headers.origin || ![config.frontendUrl, ...config.corsOrigins].includes(request.headers.origin)) {
+        throw new ApiError("Open your workspace to dismiss the tour.", "invalid_origin", 403);
+      }
+      await db.update(users).set({ tourPending: false }).where(eq(users.id, request.authContext.userId));
+      return reply.code(204).send();
+    });
+
     api.get("/businesses", async (request) => {
       const rows = await db
         .select()
