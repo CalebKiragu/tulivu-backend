@@ -1,0 +1,68 @@
+name: Staging storefront TLS
+on:
+  push:
+    branches: [dev]
+    paths:
+      - .github/workflows/staging-storefront-tls.yml
+      - infra/scripts/install-staging-storefront-tls.sh
+      - infra/caddy/storefronts.caddy
+  workflow_dispatch:
+  schedule:
+    - cron: '21 4 * * 1'
+
+permissions:
+  contents: read
+  id-token: write
+concurrency:
+  group: staging-storefront-tls
+
+jobs:
+  renew:
+    if: github.ref_name == 'dev' || github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    environment: dev
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check existing certificate
+        id: certificate
+        run: |
+          set -Eeuo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]] &&
+            timeout 15 openssl s_client -connect qa-store.dev.tulivu.app:443 -servername qa-store.dev.tulivu.app </dev/null 2>/dev/null |
+            openssl x509 -noout -checkend 2592000 -checkhost qa-store.dev.tulivu.app | grep -q 'does match'; then
+            echo 'renew=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'renew=true' >> "$GITHUB_OUTPUT"
+          fi
+      - uses: aws-actions/configure-aws-credentials@v4
+        if: steps.certificate.outputs.renew == 'true'
+        with:
+          aws-region: us-west-2
+          role-to-assume: arn:aws:iam::854481201551:role/tulivu-staging-storefront-cert
+      - name: Issue and install staging wildcard certificate
+        if: steps.certificate.outputs.renew == 'true'
+        env:
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER || 'ubuntu' }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -Eeuo pipefail
+          umask 077
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          python3 -m venv "$work/venv"
+          "$work/venv/bin/pip" install --quiet certbot certbot-dns-route53
+          "$work/venv/bin/certbot" certonly --non-interactive --agree-tos --email hello@tulivu.app \
+            --dns-route53 --config-dir "$work/config" --work-dir "$work/state" --logs-dir "$work/logs" \
+            --cert-name storefront -d '*.dev.tulivu.app'
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$work/identity"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$work/known_hosts"
+          cp -L "$work/config/live/storefront/"{fullchain,privkey}.pem "$work/"
+          cp infra/caddy/storefronts.caddy "$work/"
+          installer=$(base64 -w0 infra/scripts/install-staging-storefront-tls.sh)
+          tar -C "$work" -cf - fullchain.pem privkey.pem storefronts.caddy |
+            ssh -i "$work/identity" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+              -o "UserKnownHostsFile=$work/known_hosts" -o ConnectTimeout=15 "$DEPLOY_USER@$DEPLOY_HOST" \
+              "bash -c \"\$(printf %s '$installer' | base64 -d)\""

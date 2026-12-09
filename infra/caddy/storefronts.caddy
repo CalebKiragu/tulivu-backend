@@ -1,0 +1,46 @@
+# Import after installing the DNS-validated wildcard certificates and matching DNS.
+# Each wildcard origin serves public storefront reads only.
+(storefront) {
+	encode zstd gzip
+	header {
+		-Server
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		X-Frame-Options "DENY"
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+	}
+	@storefront_read {
+		method GET HEAD
+		path /api/storefronts/*
+	}
+	handle @storefront_read {
+		request_header -Cookie
+		reverse_proxy {args[0]} {
+			header_down -Set-Cookie
+		}
+	}
+	@checkout {
+		method POST
+		path_regexp checkout ^/api/storefronts/[a-z0-9-]+/checkout$
+	}
+	handle @checkout {
+		request_header -Cookie
+		reverse_proxy {args[0]} {
+			header_down -Set-Cookie
+		}
+	}
+	handle /api/* {
+		respond 404
+	}
+	handle {
+		root * {args[1]}
+		try_files {path} /index.html
+		file_server
+	}
+}
+
+*.dev.tulivu.app {
+	tls /etc/caddy/storefront-certs/dev/fullchain.pem /etc/caddy/storefront-certs/dev/privkey.pem
+	import storefront tulivu-dev-api:8787 /srv/www/dev
+}
