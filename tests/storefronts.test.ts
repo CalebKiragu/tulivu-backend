@@ -43,8 +43,25 @@ it("isolates drafts, publishes a snapshot and rejects stale writes", async () =>
     expect((await put(1)).statusCode).toBe(409);
     expect((await put(2, { ...draft, name: "Unpublished change" })).statusCode).toBe(200);
     expect((await app.inject(url)).json().content.name).toBe("Test Atelier");
-    expect((await publish(3, false)).statusCode).toBe(200);
+    const claim = (client: SessionClient, target: string, revision: number, hostname: string) =>
+      client.request("POST", `${target}/hostname`, { revision, hostname }, { origin });
+    expect((await claim(owner, path, 3, "a-p-i")).statusCode).toBe(400);
+    expect((await claim(other, path, 3, "atelier")).statusCode).toBe(404);
+    expect((await claim(owner, path, 3, "atelier")).json().hostnameSlug).toBe("atelier");
+    expect((await app.inject("/api/storefronts/atelier")).json().content.name).toBe("Test Atelier");
+
+    const second = await other.post("/api/businesses", {
+      name: "Another shop", description: "A small shop in Nairobi.", industry: "Retail", country: "Kenya",
+      city: "Nairobi", targetCustomers: "Residents of Nairobi", defaultCurrency: "KES", websiteUrl: "",
+      socialUrls: [], brandProfile: {},
+    });
+    const secondPath = `/api/businesses/${second.json().business.id}/storefront`;
+    expect((await other.request("PUT", secondPath, { revision: 0, draft }, { origin })).statusCode).toBe(200);
+    expect((await claim(other, secondPath, 1, "atelier")).statusCode).toBe(409);
+    expect((await claim(other, secondPath, 1, "ate-l1er")).statusCode).toBe(409);
+    expect((await publish(4, false)).statusCode).toBe(200);
     expect((await app.inject(url)).statusCode).toBe(404);
+    expect((await app.inject("/api/storefronts/atelier")).statusCode).toBe(404);
   } finally {
     await close();
   }

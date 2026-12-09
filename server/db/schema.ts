@@ -587,6 +587,8 @@ export const metaDeletionReceipts = pgTable("meta_deletion_receipts", {
 export const storefronts = pgTable("storefronts", {
   businessId: text("business_id").primaryKey().references(() => businesses.id, { onDelete: "cascade" }),
   slug: text("slug").notNull().unique(),
+  hostnameSlug: text("hostname_slug").unique(),
+  hostnameKey: text("hostname_key").unique(),
   draft: jsonb("draft").notNull(),
   published: jsonb("published"),
   revision: integer("revision").notNull().default(1),

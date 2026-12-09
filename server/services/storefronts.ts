@@ -1,4 +1,4 @@
-import { and, eq, isNotNull } from "drizzle-orm";
+import { and, eq, isNotNull, or } from "drizzle-orm";
 import { z } from "zod";
 import type { Database } from "../db/client.js";
 import { storefronts } from "../db/schema.js";
@@ -24,8 +24,24 @@ export const saveStorefront = z.object({
 });
 export const changePublication = z.object({ revision: z.number().int().positive(), publish: z.boolean() });
 
+const reserved = [
+  "admin", "api", "app", "auth", "billing", "checkout", "dev", "dev-api", "help",
+  "login", "mail", "payments", "secure", "staging", "status", "support", "tulivu", "www",
+];
+function hostnameKey(value: string) {
+  return value.replace(/-/g, "").replace(/rn/g, "m").replace(/0/g, "o")
+    .replace(/[1il]/g, "l").replace(/3/g, "e").replace(/5/g, "s").replace(/7/g, "t");
+}
+const reservedKeys = new Set(reserved.map(hostnameKey));
+export const claimHostname = z.object({
+  revision: z.number().int().positive(),
+  hostname: z.string().trim().toLowerCase().min(3).max(32)
+    .regex(/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/, "Use ASCII letters, digits and single hyphens.")
+    .refine((value) => hostnameKey(value).length >= 3 && !reservedKeys.has(hostnameKey(value)), "This name is reserved."),
+}).transform(({ revision, hostname }) => ({ revision, hostname, key: hostnameKey(hostname) }));
+
 export async function getPublishedStorefront(db: Database, slug: string) {
-  const [row] = await db.select({ content: storefronts.published, publishedAt: storefronts.publishedAt })
-    .from(storefronts).where(and(eq(storefronts.slug, slug), isNotNull(storefronts.published)));
+  const [row] = await db.select({ content: storefronts.published, publishedAt: storefronts.publishedAt, hostnameSlug: storefronts.hostnameSlug })
+    .from(storefronts).where(and(or(eq(storefronts.slug, slug), eq(storefronts.hostnameSlug, slug)), isNotNull(storefronts.published)));
   return row ?? null;
 }

@@ -240,3 +240,22 @@ release also needs authenticated traffic, publication writes and background
 workers represented in the workload, with separate provider-quota and
 backup/restore validation. Run on isolated infrastructure with database
 and traffic characteristics representative of the intended release.
+
+### Staging storefront subdomains
+
+The merchant can claim one stable hostname per storefront. The existing
+`/shop/:slug` remains a working public link and redirects to the claimed
+address once wildcard hosting is enabled. Only a published snapshot is
+served at either address. The database rejects exact and normalized
+lookalikes, including variants of reserved service names.
+
+For a staging deployment, point `*.dev.tulivu.app` at the ingress, supply an
+automatically renewed DNS-validated certificate for that wildcard, and mount
+its private key and certificate at the paths in
+`infra/caddy/storefronts.caddy`. Mount the snippet and import it from Caddy's
+main config. Validate the configuration before reloading, then check TLS and
+the storefront-only API routes before setting the web repo
+`STOREFRONT_DEV_DOMAIN` Actions variable to `dev.tulivu.app` and redeploying.
+Production needs a separate `*.tulivu.app` certificate and equivalent
+production-only ingress rule. Online payments are independent of storefront
+publication.

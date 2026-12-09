@@ -1,4 +1,4 @@
-import { changePublication, getPublishedStorefront, saveStorefront } from "./services/storefronts.js";
+import { changePublication, claimHostname, getPublishedStorefront, saveStorefront } from "./services/storefronts.js";
 import { storefronts } from "./db/schema.js";
 import { readAdminDashboard } from "./services/admin.js";
 import { announcementInput, queueAnnouncement, readAnnouncements, createNotificationSweep, policyInput, preferenceInput, readPolicy, readPreferences, savePolicy, savePreferences } from "./services/notifications.js";
@@ -649,7 +649,7 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
       const { business } = await storefrontBusiness(request);
       const [row] = await db.select().from(storefronts).where(eq(storefronts.businessId, business.id));
       return reply.header("Cache-Control", "no-store").send(row ?? {
-        slug: null, revision: 0, publishedAt: null,
+        slug: null, hostnameSlug: null, revision: 0, publishedAt: null,
         draft: { name: business.name, introduction: business.description, phone: "", whatsapp: "", blocks: [] },
       });
     });
@@ -665,6 +665,32 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
           .where(and(eq(storefronts.businessId, business.id), eq(storefronts.revision, revision))).returning();
       if (!row) throw new ApiError("The storefront changed. Reload before saving again.", "storefront_conflict", 409);
       return reply.header("Cache-Control", "no-store").send(row);
+    });
+
+    api.post("/businesses/:businessId/storefront/hostname", async (request, reply) => {
+      const { auth, business } = await storefrontBusiness(request, true);
+      const input = parse(claimHostname, request.body);
+      try {
+        const row = await db.transaction(async (tx) => {
+          const [updated] = await tx.update(storefronts).set({
+            hostnameSlug: input.hostname, hostnameKey: input.key, revision: input.revision + 1,
+          }).where(and(eq(storefronts.businessId, business.id), eq(storefronts.revision, input.revision),
+            sql`${storefronts.hostnameSlug} is null`)).returning();
+          if (!updated) throw new ApiError("The draft changed or already has an address. Reload to check it.", "storefront_conflict", 409);
+          await recordAudit(tx, {
+            ownerId: auth.ownerId, actorType: "user", actorId: auth.userId,
+            eventType: "storefront.hostname_claimed", metadata: { businessId: business.id, hostname: input.hostname },
+          });
+          return updated;
+        });
+        return reply.header("Cache-Control", "no-store").send(row);
+      } catch (error) {
+        const failure = error as { code?: string; cause?: { code?: string } };
+        if (failure.code === "23505" || failure.cause?.code === "23505") {
+          throw new ApiError("That address or a lookalike is already claimed. Choose a more distinct name.", "hostname_taken", 409);
+        }
+        throw error;
+      }
     });
 
     api.post("/businesses/:businessId/storefront/publication", async (request, reply) => {
