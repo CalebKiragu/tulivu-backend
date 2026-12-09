@@ -1,3 +1,5 @@
+import { changePublication, getPublishedStorefront, saveStorefront } from "./services/storefronts.js";
+import { storefronts } from "./db/schema.js";
 import { readAdminDashboard } from "./services/admin.js";
 import { announcementInput, queueAnnouncement, readAnnouncements, createNotificationSweep, policyInput, preferenceInput, readPolicy, readPreferences, savePolicy, savePreferences } from "./services/notifications.js";
 import { registerMetaPrivacyRoutes } from "./integrations/meta-privacy.js";
@@ -328,6 +330,14 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
 
   if (config.meta) registerMetaPrivacyRoutes(app, db, config.meta);
 
+  app.get<{ Params: { slug: string } }>("/api/storefronts/:slug", async (request, reply) => {
+    const { slug } = request.params;
+    reply.header("Vary", "Origin");
+    const published = /^[a-z0-9-]{1,96}$/.test(slug) ? await getPublishedStorefront(db, slug) : null;
+    if (!published) return reply.header("Cache-Control", "no-store").code(404).send({ error: "Storefront not found." });
+    return reply.header("Cache-Control", "public, max-age=30, s-maxage=30").send(published);
+  });
+
   const publicAuthPaths = new Set([
     "/api/health",
     "/api/config",
@@ -609,6 +619,63 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
       const row = await getBusiness(db, businessId, request.ownerId);
       if (!row) throw new ApiError("Business not found for this workspace.", "not_found", 404);
       return { business: toBusinessDto(row) };
+    });
+
+    async function storefrontBusiness(request: FastifyRequest, write = false) {
+      const auth = request.authContext;
+      if (!auth) throw new AuthError("Sign in to continue.", "unauthorized", 401);
+      if (write && auth.role !== "owner" && auth.role !== "admin") {
+        throw new ApiError("Workspace owner or admin access is required.", "forbidden", 403);
+      }
+      if (write && ![config.frontendUrl, ...config.corsOrigins].includes(request.headers.origin ?? "")) {
+        throw new ApiError("Open the storefront editor to make changes.", "invalid_origin", 403);
+      }
+      const { businessId } = request.params as { businessId: string };
+      const business = await getBusiness(db, businessId, auth.ownerId);
+      if (!business) throw new ApiError("Business not found for this workspace.", "not_found", 404);
+      return { auth, business };
+    }
+
+    api.get("/businesses/:businessId/storefront", async (request, reply) => {
+      const { business } = await storefrontBusiness(request);
+      const [row] = await db.select().from(storefronts).where(eq(storefronts.businessId, business.id));
+      return reply.header("Cache-Control", "no-store").send(row ?? {
+        slug: null, revision: 0, publishedAt: null,
+        draft: { name: business.name, introduction: business.description, phone: "", whatsapp: "", blocks: [] },
+      });
+    });
+
+    api.put("/businesses/:businessId/storefront", { bodyLimit: 96_000 }, async (request, reply) => {
+      const { business } = await storefrontBusiness(request, true);
+      const { revision, draft } = parse(saveStorefront, request.body);
+      const label = business.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 48).replace(/^-+|-+$/g, "");
+      const [row] = revision === 0
+        ? await db.insert(storefronts).values({ businessId: business.id, slug: `${label || "shop"}-${business.id}`, draft })
+          .onConflictDoNothing().returning()
+        : await db.update(storefronts).set({ draft, revision: revision + 1 })
+          .where(and(eq(storefronts.businessId, business.id), eq(storefronts.revision, revision))).returning();
+      if (!row) throw new ApiError("The storefront changed. Reload before saving again.", "storefront_conflict", 409);
+      return reply.header("Cache-Control", "no-store").send(row);
+    });
+
+    api.post("/businesses/:businessId/storefront/publication", async (request, reply) => {
+      const { auth, business } = await storefrontBusiness(request, true);
+      const { revision, publish } = parse(changePublication, request.body);
+      const row = await db.transaction(async (tx) => {
+        const [updated] = await tx.update(storefronts).set({
+          published: publish ? sql`${storefronts.draft}` : null,
+          publishedAt: publish ? new Date() : null,
+          revision: revision + 1,
+        }).where(and(eq(storefronts.businessId, business.id), eq(storefronts.revision, revision))).returning();
+        if (!updated) throw new ApiError("The storefront changed. Reload before publishing again.", "storefront_conflict", 409);
+        await recordAudit(tx, {
+          ownerId: auth.ownerId, actorType: "user", actorId: auth.userId,
+          eventType: publish ? "storefront.published" : "storefront.unpublished",
+          metadata: { businessId: business.id, revision: updated.revision },
+        });
+        return updated;
+      });
+      return reply.header("Cache-Control", "no-store").send(row);
     });
 
     api.patch("/businesses/:businessId", async (request) => {

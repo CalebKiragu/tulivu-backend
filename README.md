@@ -217,3 +217,26 @@ that differs from the callback subject may require support. When a request
 needs manual review, use the confirmation code and verify the merchant's
 authority before disconnecting the affected workspace and reviewing any
 remaining Meta data. Support requests go to `hello@tulivu.app`.
+
+### Storefront pilot and capacity checks
+
+The owner or admin can open **Businesses → Storefront**, save a draft and
+publish it to the frontend at `/shop/:slug`. Publication copies the saved
+content into a separate snapshot. Updating the draft does not modify the
+public snapshot. Unknown storefronts are uncached, and successful public
+reads can be cached for 30 seconds. Allow for that cache window on unpublish.
+
+To exercise the public read path on an isolated load environment, create a
+published test storefront and use the included k6 scenario:
+
+```sh
+BASE_URL=https://api.load.example.com STOREFRONT_SLUG=published-fixture PEAK_VUS=100 k6 run scripts/load/storefront.js
+```
+
+Increase the target in stages and record p95 latency, error and throttle
+rates, origin CPU/memory, cache hit rate and database pool utilization.
+A passing storefront scenario measures that read path. A 10,000-concurrent-user
+release also needs authenticated traffic, publication writes and background
+workers represented in the workload, with separate provider-quota and
+backup/restore validation. Run on isolated infrastructure with database
+and traffic characteristics representative of the intended release.

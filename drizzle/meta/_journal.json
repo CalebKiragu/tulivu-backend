@@ -50,6 +50,13 @@
       "when": 1796725338998,
       "tag": "0006_meta_privacy",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1796794808295,
+      "tag": "0007_storefronts",
+      "breakpoints": true
     }
   ]
 }

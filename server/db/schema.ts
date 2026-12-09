@@ -582,3 +582,12 @@ export const metaDeletionReceipts = pgTable("meta_deletion_receipts", {
   status: text("status").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+export const storefronts = pgTable("storefronts", {
+  businessId: text("business_id").primaryKey().references(() => businesses.id, { onDelete: "cascade" }),
+  slug: text("slug").notNull().unique(),
+  draft: jsonb("draft").notNull(),
+  published: jsonb("published"),
+  revision: integer("revision").notNull().default(1),
+  publishedAt: timestamp("published_at", { withTimezone: true }),
+});
