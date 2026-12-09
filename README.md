@@ -302,3 +302,10 @@ can submit a purchase pixel and one to five reviewed existing Meta creative
 IDs. The pilot creates paused campaign, ad set, and ad resources. It stores
 the resource IDs and stops on ambiguous provider responses to avoid duplicate
 creation. It does not activate campaigns or upload new creatives.
+
+For the same pilot, `META_ENABLE_DELIVERY=true` separately enables activation.
+A workspace owner or admin must confirm activation and the current approved
+version must still match. Ad set and ads are activated while their parent is
+paused, and the parent is activated last. Pausing the parent remains available
+when activation is disabled. Do not enable activation for a shared test
+account that could incur unapproved spend.

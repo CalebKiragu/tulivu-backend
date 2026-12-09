@@ -291,7 +291,31 @@ export function createMetaConnectionService(db: Database, config: MetaConfig) {
           creative: { creative_id: creativeId }, status: "PAUSED",
         }, `ad-${index + 1}`));
       }
-      return { campaignId, adSetId, ads, status: "PAUSED" };
+      return { accountId: row.accountId, campaignId, adSetId, ads, status: "PAUSED" };
+    }),
+    changePilotDelivery: (organizationId: string, input: {
+      accountId: string; campaignId: string; adSetId: string; ads: string[]; active: boolean;
+      beforeStart: () => Promise<void>;
+    }) => request(organizationId, async (token, row) => {
+      if (input.accountId !== row.accountId) {
+        throw new MetaConnectionError("Select the account that owns this campaign.", "meta_account_changed", 409);
+      }
+      const result = z.object({ success: z.literal(true) });
+      const update = async (id: string, status: "ACTIVE" | "PAUSED") =>
+        result.parse(await graph(id, {}, token, { status }));
+      if (input.active) {
+        const current = z.object({ status: z.literal("PAUSED") }).safeParse(
+          await graph(input.campaignId, { fields: "status" }, token),
+        );
+        if (!current.success) throw new MetaConnectionError("Confirm the parent campaign is paused in Meta before starting delivery.", "meta_parent_not_paused", 409);
+        // Children may be changed safely while their parent remains paused.
+        for (const id of [input.adSetId, ...input.ads]) await update(id, "ACTIVE");
+        await input.beforeStart();
+        await update(input.campaignId, "ACTIVE");
+      } else {
+        await update(input.campaignId, "PAUSED");
+      }
+      return { status: input.active ? "ACTIVE" : "PAUSED" };
     }),
     async disconnect(organizationId: string) {
       await db.delete(metaConnections).where(eq(metaConnections.organizationId, organizationId));

@@ -138,6 +138,7 @@ it("writes real Meta resources in order and always requests paused status", asyn
     const url = new URL(String(input));
     if (options?.method === "POST") {
       writes.push({ path: url.pathname, body: JSON.parse(String(options.body)) });
+      if (/\/1000[123]$/.test(url.pathname)) return Response.json({ success: true });
       return Response.json({ id: String(10001 + writes.length - 1) });
     }
     if (url.pathname.endsWith("/oauth/access_token")) return Response.json({ access_token: "mock-token" });
@@ -146,6 +147,7 @@ it("writes real Meta resources in order and always requests paused status", asyn
     } });
     if (url.pathname.endsWith("/me/adaccounts")) return Response.json({ data: [adAccount] });
     if (url.pathname.endsWith("/act_987")) return Response.json(adAccount);
+    if (url.pathname.endsWith("/10001")) return Response.json({ status: "PAUSED" });
     throw new Error("Unexpected Meta request");
   });
   try {
@@ -164,6 +166,16 @@ it("writes real Meta resources in order and always requests paused status", asyn
     expect(writes[1]?.body).toMatchObject({ campaign_id: "10001", lifetime_budget: 250000, targeting: { geo_locations: { countries: ["KE"] } } });
     expect(writes[2]?.body).toMatchObject({ adset_id: "10002", creative: { creative_id: "987654" } });
     expect(result).toMatchObject({ campaignId: "10001", adSetId: "10002", ads: ["10003"], status: "PAUSED" });
+    const target = { accountId: "act_987", campaignId: "10001", adSetId: "10002", ads: ["10003"] };
+    const beforeStart = vi.fn(async () => {
+      expect(writes.slice(3).map(({ path }) => path.split("/").at(-1))).toEqual(["10002", "10003"]);
+    });
+    await api.changePilotDelivery(organizationId, { ...target, active: true, beforeStart });
+    expect(beforeStart).toHaveBeenCalledOnce();
+    expect(writes.at(-1)).toMatchObject({ path: "/v27.0/10001", body: { status: "ACTIVE" } });
+    await api.changePilotDelivery(organizationId, { ...target, active: false, beforeStart });
+    expect(writes.at(-1)).toMatchObject({ path: "/v27.0/10001", body: { status: "PAUSED" } });
+
   } finally {
     provider.mockRestore();
     await handle.close();

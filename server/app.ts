@@ -1451,7 +1451,8 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
         status: externalOperations.status, result: externalOperations.responseSummaryJson,
       }).from(externalOperations).where(eq(externalOperations.idempotencyKey, `live-meta:${campaignId}`));
       return reply.header("Cache-Control", "no-store").send({
-        enabled: Boolean(meta && process.env.META_ENABLE_PAUSED_EXECUTION === "true"), operation,
+        enabled: Boolean(meta && process.env.META_ENABLE_PAUSED_EXECUTION === "true"),
+        deliveryEnabled: Boolean(meta && process.env.META_ENABLE_DELIVERY === "true"), operation,
       });
     });
 
@@ -1496,8 +1497,9 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
 
       const resources: Record<string, string> = {};
       let pending: string | null = null;
+      let accountId: string | null = null;
       const write = (status: string) => db.update(externalOperations).set({
-        status, responseSummaryJson: { resources: { ...resources }, pending },
+        status, responseSummaryJson: { resources: { ...resources }, pending, accountId, delivery: "PAUSED" },
         providerResourceId: resources.campaigns ?? null, updatedAt: new Date(),
       }).where(eq(externalOperations.id, operationId));
       try {
@@ -1519,6 +1521,7 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
             return resource;
           },
         });
+        accountId = z.object({ accountId: z.string().regex(/^act_\d+$/) }).parse(result).accountId;
         await write("succeeded");
         await recordAudit(db, {
           ownerId: auth.ownerId, campaignId, actorType: "user", actorId: auth.userId,
@@ -1532,6 +1535,74 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
         }
         await write("requires_reconciliation");
         throw new ApiError("Meta execution may be partial. Check the saved resource IDs and reconcile in Meta before retrying.", "meta_reconcile_required", 502);
+      }
+    });
+
+    api.post("/campaigns/:campaignId/meta-delivery", { logLevel: "silent" }, async (request, reply) => {
+      const auth = metaWrite(request);
+      const service = configuredMeta();
+      const { campaignId } = request.params as { campaignId: string };
+      const input = parse(z.discriminatedUnion("action", [
+        z.object({ action: z.literal("activate"), confirmed: z.literal(true) }),
+        z.object({ action: z.literal("pause") }),
+      ]), request.body);
+      const active = input.action === "activate";
+      if (active && process.env.META_ENABLE_DELIVERY !== "true") {
+        throw new ApiError("Live Meta delivery is disabled in this environment.", "meta_delivery_disabled", 503);
+      }
+      const campaign = await ownedCampaign(db, campaignId, auth.ownerId);
+      const [operation] = await db.select().from(externalOperations).where(and(
+        eq(externalOperations.idempotencyKey, `live-meta:${campaign.id}`), eq(externalOperations.ownerId, auth.ownerId),
+      ));
+      if (!operation) throw new ApiError("Create the paused Meta resources first.", "meta_resources_missing", 409);
+      const reference = z.string().regex(/^\d{5,32}$/);
+      const summary = z.object({
+        accountId: z.string().regex(/^act_\d+$/),
+        delivery: z.enum(["PAUSED", "ACTIVE", "UNKNOWN"]).optional(),
+        resources: z.record(z.string(), reference).and(z.object({ campaigns: reference, adsets: reference })),
+      }).safeParse(operation.responseSummaryJson);
+      const expected = z.object({ version: z.number().int(), approvalId: z.string() }).parse(operation.requestSummaryJson);
+      if (!summary.success || (active && (operation.status !== "succeeded" || summary.data.delivery !== "PAUSED"))) {
+        throw new ApiError("Reconcile the Meta resource status before starting delivery.", "meta_reconcile_required", 409);
+      }
+      const ads = Object.entries(summary.data.resources).filter(([key]) => /^ad-[1-5]$/.test(key)).map(([, value]) => value);
+      if (!ads.length) throw new ApiError("No Meta ads are available for delivery.", "meta_resources_missing", 409);
+      async function verifyApproval() {
+        const current = await ownedCampaign(db, campaignId, auth.ownerId);
+        const approval = await activeApproval(db, campaignId, expected.version);
+        if (current.currentVersion !== expected.version || approval?.id !== expected.approvalId ||
+            approval.operationHash !== await computeOperationHash(db, current, await latestArtifactRows(db, campaignId)) ||
+            !(new Date(`${current.endDate}T00:00:00+03:00`) > new Date())) {
+          throw new ApiError("The approved campaign changed or expired.", "approval_required", 409);
+        }
+      }
+      if (active) await verifyApproval();
+      if (operation.status === "delivery_updating" || operation.status === "executing") {
+        throw new ApiError("A Meta operation is already in progress.", "busy", 409);
+      }
+      const [claimed] = await db.update(externalOperations).set({ status: "delivery_updating", updatedAt: new Date() })
+        .where(and(eq(externalOperations.id, operation.id), eq(externalOperations.status, operation.status),
+          eq(externalOperations.updatedAt, operation.updatedAt))).returning({ id: externalOperations.id });
+      if (!claimed) throw new ApiError("The Meta operation changed. Refresh and try again.", "busy", 409);
+
+      try {
+        await recordAudit(db, { ownerId: auth.ownerId, campaignId, actorType: "user", actorId: auth.userId,
+          eventType: active ? "execution.meta_activation_requested" : "execution.meta_pause_requested",
+          metadata: { operationId: operation.id } });
+        const result = await service.changePilotDelivery(auth.organizationId, {
+          accountId: summary.data.accountId, campaignId: summary.data.resources.campaigns,
+          adSetId: summary.data.resources.adsets, ads, active, beforeStart: verifyApproval,
+        });
+        const delivery = active ? "ACTIVE" : "PAUSED";
+        await db.update(externalOperations).set({
+          status: "succeeded", responseSummaryJson: { ...operation.responseSummaryJson, delivery }, updatedAt: new Date(),
+        }).where(eq(externalOperations.id, operation.id));
+        return reply.header("Cache-Control", "no-store").send(result);
+      } catch {
+        await db.update(externalOperations).set({
+          status: "requires_reconciliation", responseSummaryJson: { ...operation.responseSummaryJson, delivery: "UNKNOWN" }, updatedAt: new Date(),
+        }).where(eq(externalOperations.id, operation.id));
+        throw new ApiError("Meta delivery could not be confirmed. Check Ads Manager or use Pause to stop the parent campaign.", "meta_delivery_unknown", 502);
       }
     });
 
