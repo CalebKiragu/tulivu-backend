@@ -78,6 +78,13 @@
       "when": 1796797992001,
       "tag": "0010_merchant_payments",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1796800234382,
+      "tag": "0011_google_ads_connections",
+      "breakpoints": true
     }
   ]
 }

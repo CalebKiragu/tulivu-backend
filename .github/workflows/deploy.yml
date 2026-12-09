@@ -63,6 +63,12 @@ jobs:
           META_TOKEN_ENCRYPTION_KEY: ${{ secrets.META_TOKEN_ENCRYPTION_KEY }}
           META_ENABLE_PAUSED_EXECUTION: ${{ vars.META_ENABLE_PAUSED_EXECUTION }}
           META_ENABLE_DELIVERY: ${{ vars.META_ENABLE_DELIVERY }}
+          GOOGLE_ADS_CLIENT_ID: ${{ vars.GOOGLE_ADS_CLIENT_ID }}
+          GOOGLE_ADS_CLIENT_SECRET: ${{ secrets.GOOGLE_ADS_CLIENT_SECRET }}
+          GOOGLE_ADS_DEVELOPER_TOKEN: ${{ secrets.GOOGLE_ADS_DEVELOPER_TOKEN }}
+          GOOGLE_ADS_ENCRYPTION_KEY: ${{ secrets.GOOGLE_ADS_ENCRYPTION_KEY }}
+          GOOGLE_ADS_ENABLE_PAUSED_EXECUTION: ${{ vars.GOOGLE_ADS_ENABLE_PAUSED_EXECUTION }}
+          GOOGLE_ADS_ENABLE_DELIVERY: ${{ vars.GOOGLE_ADS_ENABLE_DELIVERY }}
         run: |
           set -Eeuo pipefail
           : "${DEPLOY_HOST:?Set DEPLOY_HOST in the GitHub environment}"
@@ -88,6 +94,13 @@ jobs:
             [[ "$META_ENABLE_PAUSED_EXECUTION" =~ ^(true|false)?$ && "$META_ENABLE_DELIVERY" =~ ^(true|false)?$ ]]
             printf 'META_APP_ID=%s\nMETA_APP_SECRET=%s\nMETA_LOGIN_CONFIGURATION_ID=%s\nMETA_TOKEN_ENCRYPTION_KEY=%s\nMETA_ENABLE_PAUSED_EXECUTION=%s\nMETA_ENABLE_DELIVERY=%s\nMETA_OAUTH_CALLBACK_URL=https://dev-api.tulivu.app/api/platforms/meta/callback\n'               "$META_APP_ID" "$META_APP_SECRET" "$META_LOGIN_CONFIGURATION_ID" "$META_TOKEN_ENCRYPTION_KEY" "${META_ENABLE_PAUSED_EXECUTION:-false}" "${META_ENABLE_DELIVERY:-false}" |
               ssh "${ssh_opts[@]}" "$DEPLOY_USER@$DEPLOY_HOST"                 'umask 077; target=/home/ubuntu/tulivu-rds/dev/api-meta.env; temp=$(mktemp "${target}.XXXXXX"); trap "rm -f -- \"$temp\"" EXIT; cat > "$temp"; mv -- "$temp" "$target"'
+          fi
+          if [[ "$DEPLOY_ENV" == dev && -n "$GOOGLE_ADS_CLIENT_ID" && -n "$GOOGLE_ADS_CLIENT_SECRET" && -n "$GOOGLE_ADS_DEVELOPER_TOKEN" && -n "$GOOGLE_ADS_ENCRYPTION_KEY" ]]; then
+            [[ "$GOOGLE_ADS_CLIENT_ID" =~ ^[[:alnum:]_.-]+$ && "$GOOGLE_ADS_CLIENT_SECRET" =~ ^[[:alnum:]_-]+$ ]]
+            [[ "$GOOGLE_ADS_DEVELOPER_TOKEN" =~ ^[[:alnum:]_-]+$ && "$GOOGLE_ADS_ENCRYPTION_KEY" =~ ^[a-fA-F0-9]{64}$ ]]
+            [[ "$GOOGLE_ADS_ENABLE_PAUSED_EXECUTION" =~ ^(true|false)?$ && "$GOOGLE_ADS_ENABLE_DELIVERY" =~ ^(true|false)?$ ]]
+            printf 'GOOGLE_ADS_CLIENT_ID=%s\nGOOGLE_ADS_CLIENT_SECRET=%s\nGOOGLE_ADS_DEVELOPER_TOKEN=%s\nGOOGLE_ADS_ENCRYPTION_KEY=%s\nGOOGLE_ADS_ENABLE_PAUSED_EXECUTION=%s\nGOOGLE_ADS_ENABLE_DELIVERY=%s\nGOOGLE_ADS_CALLBACK_URL=https://dev-api.tulivu.app/api/platforms/google-ads/callback\n'               "$GOOGLE_ADS_CLIENT_ID" "$GOOGLE_ADS_CLIENT_SECRET" "$GOOGLE_ADS_DEVELOPER_TOKEN" "$GOOGLE_ADS_ENCRYPTION_KEY" "${GOOGLE_ADS_ENABLE_PAUSED_EXECUTION:-false}" "${GOOGLE_ADS_ENABLE_DELIVERY:-false}" |
+              ssh "${ssh_opts[@]}" "$DEPLOY_USER@$DEPLOY_HOST"                 'umask 077; target=/home/ubuntu/tulivu-rds/dev/api-google-ads.env; temp=$(mktemp "${target}.XXXXXX"); trap "rm -f -- \"$temp\"" EXIT; cat > "$temp"; mv -- "$temp" "$target"'
           fi
           docker save "tulivu-api:github-$GITHUB_SHA" | gzip -1 |
             ssh "${ssh_opts[@]}" "$DEPLOY_USER@$DEPLOY_HOST" 'docker load'

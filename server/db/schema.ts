@@ -621,3 +621,11 @@ export const storefrontPayments = pgTable("storefront_payments", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   paidAt: timestamp("paid_at", { withTimezone: true }),
 });
+
+export const googleAdsConnections = pgTable("google_ads_connections", {
+  organizationId: text("organization_id").primaryKey().references(() => organizations.id, { onDelete: "cascade" }),
+  credentialId: text("credential_id").notNull(),
+  refreshToken: text("refresh_token").notNull(),
+  customerId: text("customer_id"),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});

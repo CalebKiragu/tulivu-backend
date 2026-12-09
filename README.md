@@ -309,3 +309,21 @@ version must still match. Ad set and ads are activated while their parent is
 paused, and the parent is activated last. Pausing the parent remains available
 when activation is disabled. Do not enable activation for a shared test
 account that could incur unapproved spend.
+
+### Google Ads Search pilot
+
+Add `https://dev-api.tulivu.app/api/platforms/google-ads/callback` to the
+Google Ads OAuth client. The client must be authorized for the Ads scope.
+Set the backend GitHub dev variable `GOOGLE_ADS_CLIENT_ID` and secrets
+`GOOGLE_ADS_CLIENT_SECRET`, `GOOGLE_ADS_DEVELOPER_TOKEN`, and
+`GOOGLE_ADS_ENCRYPTION_KEY` (dedicated 32-byte hex key). To allow paused writes,
+set `GOOGLE_ADS_ENABLE_PAUSED_EXECUTION=true` and redeploy.
+
+A workspace owner or admin connects Google Ads in Settings and picks an
+active client account they access directly. On an approved Kenya-wide KES
+campaign, the pilot validates and atomically creates a paused Search campaign
+with the approved destination and budget. It supports directly accessible
+client accounts. Manager-account access is outside this pilot. To allow active
+delivery, also set `GOOGLE_ADS_ENABLE_DELIVERY=true`. Activation requires an
+approved Google-only campaign and checks the provider-side total budget.
+The owner or admin can pause the campaign independently of the activation flag.

@@ -15,7 +15,7 @@ root=/home/ubuntu/tulivu-rds
 env_file="$root/$environment/api.env"
 runtime_env=(--env-file "$env_file")
 if [[ "$environment" == dev ]]; then
-  for optional_env in "$root/dev/api-checkout.env" "$root/dev/api-meta.env"; do
+  for optional_env in "$root/dev/api-checkout.env" "$root/dev/api-meta.env" "$root/dev/api-google-ads.env"; do
     if [[ -s "$optional_env" ]]; then runtime_env+=(--env-file "$optional_env"); fi
   done
 fi

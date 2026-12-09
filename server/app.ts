@@ -1,3 +1,4 @@
+import { createGoogleAdsService, GoogleAdsError } from "./integrations/google-ads.js";
 import { externalOperations } from "./db/schema.js";
 import { activeSubaccount, registerStorefrontCheckout } from "./integrations/storefront-checkout.js";
 import { paystackRequest, paystackSecret } from "./integrations/paystack.js";
@@ -131,6 +132,7 @@ declare module "@fastify/secure-session" {
     organizationId: string;
     oauthState?: string;
     oauthReturnTo?: string;
+    googleAdsOAuth?: { state: string; verifier: string; organizationId: string; userId: string; expires: number };
     metaOAuth?: { state: string; organizationId: string; userId: string; expires: number };
   }
 }
@@ -206,6 +208,7 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
   });
   const context = createAppContext(config, db);
   const seededOwners = new Set<string>();
+  const googleAds = createGoogleAdsService(db, config);
   const meta = config.meta ? createMetaConnectionService(db, config.meta) : null;
   const sweep = config.nodeEnv === "test" ? null : createNotificationSweep(db, config);
   if (sweep) {
@@ -314,6 +317,9 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
           requestId: request.id,
         },
       });
+    }
+    if (error instanceof GoogleAdsError) {
+      return reply.code(error.statusCode).send({ error: { code: "google_ads_error", message: error.message } });
     }
     const statusCode = (error as { statusCode?: number }).statusCode;
     if (statusCode && statusCode < 500) {
@@ -1443,6 +1449,213 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
       return configuredMeta().metrics(auth.organizationId);
     });
 
+    function googleOwner(request: FastifyRequest, mutation = false) {
+      const auth = request.authContext;
+      if (!auth) throw new AuthError("Sign in to continue.", "unauthorized", 401);
+      if (auth.role !== "owner" && auth.role !== "admin") throw new ApiError("Workspace owner or admin access is required.", "forbidden", 403);
+      if (mutation && (!request.headers.origin || ![config.frontendUrl, ...config.corsOrigins].includes(request.headers.origin))) {
+        throw new ApiError("Open the workspace to make this change.", "invalid_origin", 403);
+      }
+      return auth;
+    }
+    function configuredGoogleAds() {
+      if (!googleAds) throw new ApiError("Google Ads linking is not configured.", "google_ads_not_configured", 503);
+      return googleAds;
+    }
+    api.get("/platforms/google-ads", async (request, reply) => {
+      const auth = googleOwner(request);
+      return reply.header("Cache-Control", "no-store").send(googleAds ? await googleAds.status(auth.organizationId) :
+        { configured: false, connected: false, customerId: null });
+    });
+    api.get("/platforms/google-ads/connect", async (request, reply) => {
+      const auth = googleOwner(request);
+      const service = configuredGoogleAds();
+      const state = randomBytes(32).toString("base64url");
+      const verifier = randomBytes(32).toString("base64url");
+      request.session.set("googleAdsOAuth", {
+        state, verifier, organizationId: auth.organizationId, userId: auth.userId, expires: Date.now() + 600_000,
+      });
+      return reply.header("Cache-Control", "no-store").header("Referrer-Policy", "no-referrer")
+        .redirect(service.authorizationUrl(state, verifier));
+    });
+    api.get("/platforms/google-ads/callback", { logLevel: "silent" }, async (request, reply) => {
+      const auth = googleOwner(request);
+      const service = configuredGoogleAds();
+      const pending = request.session.get("googleAdsOAuth");
+      const query = request.query as { state?: unknown; code?: unknown };
+      if (!pending || query.state !== pending.state || typeof query.code !== "string" || pending.expires <= Date.now() ||
+          pending.organizationId !== auth.organizationId || pending.userId !== auth.userId) {
+        throw new ApiError("Google Ads authorization expired or does not match this workspace.", "google_ads_state", 400);
+      }
+      request.session.set("googleAdsOAuth", undefined);
+      await service.connect(auth.organizationId, query.code, pending.verifier);
+      return reply.header("Cache-Control", "no-store").redirect(new URL("/app/settings?googleAds=connected", config.frontendUrl!).href);
+    });
+    api.get("/platforms/google-ads/customers", async (request, reply) => {
+      const auth = googleOwner(request);
+      return reply.header("Cache-Control", "no-store").send({ customers: await configuredGoogleAds().customers(auth.organizationId) });
+    });
+    api.put("/platforms/google-ads/customer", async (request, reply) => {
+      const auth = googleOwner(request, true);
+      const { customerId } = parse(z.object({ customerId: z.string().regex(/^\d{10}$/) }), request.body);
+      return reply.header("Cache-Control", "no-store").send(await configuredGoogleAds().selectCustomer(auth.organizationId, customerId));
+    });
+    api.post("/platforms/google-ads/disconnect", async (request, reply) => {
+      const auth = googleOwner(request, true);
+      await configuredGoogleAds().disconnect(auth.organizationId);
+      return reply.code(204).send();
+    });
+
+    api.get("/campaigns/:campaignId/google-execution", async (request, reply) => {
+      const auth = googleOwner(request);
+      const { campaignId } = request.params as { campaignId: string };
+      await ownedCampaign(db, campaignId, auth.ownerId);
+      const [operation] = await db.select({ status: externalOperations.status, result: externalOperations.responseSummaryJson })
+        .from(externalOperations).where(eq(externalOperations.idempotencyKey, `live-google:${campaignId}`));
+      return reply.header("Cache-Control", "no-store").send({ enabled: Boolean(googleAds && process.env.GOOGLE_ADS_ENABLE_PAUSED_EXECUTION === "true"),
+        deliveryEnabled: Boolean(googleAds && process.env.GOOGLE_ADS_ENABLE_DELIVERY === "true"), operation });
+    });
+    api.post("/campaigns/:campaignId/google-execution", { logLevel: "silent" }, async (request, reply) => {
+      const auth = googleOwner(request, true);
+      const service = configuredGoogleAds();
+      if (process.env.GOOGLE_ADS_ENABLE_PAUSED_EXECUTION !== "true") {
+        throw new ApiError("Google Search pilot execution is disabled.", "google_execution_disabled", 503);
+      }
+      const { campaignId } = request.params as { campaignId: string };
+      const input = parse(z.object({
+        version: z.number().int().positive(), maxCpcMicros: z.number().int().positive().safe(),
+        keywords: z.array(z.string().trim().min(1).max(80)).min(1).max(30),
+        headlines: z.array(z.string().trim().min(1).max(30)).length(3),
+        descriptions: z.array(z.string().trim().min(1).max(90)).length(2), reviewed: z.literal(true),
+      }), request.body);
+      const campaign = await ownedCampaign(db, campaignId, auth.ownerId);
+      const brief = campaign.briefJson;
+      const start = Date.parse(`${campaign.startDate}T00:00:00+03:00`);
+      const end = Date.parse(`${campaign.endDate}T00:00:00+03:00`);
+      const days = (end - start) / 86400000;
+      const totalBudgetMicros = Math.round(Number(campaign.budgetAmount) * 1_000_000);
+      const destination = z.string().url().refine((value) => value.startsWith("https://")).safeParse(brief.destinationUrl);
+      if (!campaign.channelsJson.includes("google") || brief.geography.trim().toLowerCase() !== "kenya" ||
+          !["sales", "traffic", "leads"].includes(campaign.objective) || campaign.budgetCurrency !== "KES" ||
+          brief.excludedAudiences.trim() || !destination.success || !(start > Date.now() && days >= 1) ||
+          !Number.isSafeInteger(totalBudgetMicros) || input.maxCpcMicros > totalBudgetMicros / days) {
+        throw new ApiError("Use an approved Kenya-wide KES Search campaign with future dates, an HTTPS destination and a bid within its daily budget.", "google_pilot_unsupported", 409);
+      }
+      async function currentApproval() {
+        const current = await ownedCampaign(db, campaignId, auth.ownerId);
+        const approval = await activeApproval(db, current.id, input.version);
+        if (current.currentVersion !== input.version || !["approved", "published_demo"].includes(current.status) ||
+            !approval || approval.operationHash !== await computeOperationHash(db, current, await latestArtifactRows(db, current.id))) {
+          throw new ApiError("Approve the current campaign package before executing.", "approval_required", 409);
+        }
+        return approval.id;
+      }
+      const approvalId = await currentApproval();
+      const operationId = randomUUID();
+      const [claimed] = await db.insert(externalOperations).values({
+        id: operationId, campaignId, ownerId: auth.ownerId, provider: "google", operationType: "create_paused_search",
+        idempotencyKey: `live-google:${campaignId}`, status: "executing",
+        requestSummaryJson: { ...input, approvalId, totalBudgetMicros },
+      }).onConflictDoNothing().returning({ id: externalOperations.id });
+      if (!claimed) throw new ApiError("This campaign already has a Google Ads execution record.", "execution_exists", 409);
+      let attempted = false;
+      try {
+        const result = await service.createPaused(auth.organizationId, {
+          name: campaign.name.slice(0, 100), currency: "KES", totalBudgetMicros, maxCpcMicros: input.maxCpcMicros,
+          startDate: campaign.startDate, endDate: new Date(end - 86400000 + 3 * 3600000).toISOString().slice(0, 10),
+          keywords: input.keywords, variants: [{ url: destination.data, headlines: input.headlines, descriptions: input.descriptions }],
+        }, async () => {
+          if (await currentApproval() !== approvalId) throw new ApiError("Approval changed before creation.", "approval_required", 409);
+          await recordAudit(db, {
+            ownerId: auth.ownerId, campaignId, actorType: "user", actorId: auth.userId,
+            eventType: "execution.google_paused_requested", metadata: { operationId, version: input.version },
+          });
+          attempted = true;
+        });
+        await db.update(externalOperations).set({
+          status: "succeeded", providerResourceId: result.campaign, responseSummaryJson: result, updatedAt: new Date(),
+        }).where(eq(externalOperations.id, operationId));
+        return reply.header("Cache-Control", "no-store").send(result);
+      } catch (error) {
+        if (!attempted) {
+          await db.delete(externalOperations).where(eq(externalOperations.id, operationId));
+          throw error;
+        }
+        await db.update(externalOperations).set({ status: "requires_reconciliation", updatedAt: new Date() })
+          .where(eq(externalOperations.id, operationId));
+        throw new ApiError("Google Ads creation could not be confirmed. Reconcile the operation in Google Ads before retrying.", "google_reconcile_required", 502);
+      }
+    });
+
+    api.post("/campaigns/:campaignId/google-delivery", { logLevel: "silent" }, async (request, reply) => {
+      const auth = googleOwner(request, true);
+      const service = configuredGoogleAds();
+      const { campaignId } = request.params as { campaignId: string };
+      const input = parse(z.discriminatedUnion("action", [
+        z.object({ action: z.literal("activate"), confirmed: z.literal(true) }),
+        z.object({ action: z.literal("pause") }),
+      ]), request.body);
+      const active = input.action === "activate";
+      if (active && process.env.GOOGLE_ADS_ENABLE_DELIVERY !== "true") {
+        throw new ApiError("Live Google Ads delivery is disabled.", "google_delivery_disabled", 503);
+      }
+      const campaign = await ownedCampaign(db, campaignId, auth.ownerId);
+      const [operation] = await db.select().from(externalOperations).where(and(
+        eq(externalOperations.idempotencyKey, `live-google:${campaign.id}`), eq(externalOperations.ownerId, auth.ownerId),
+      ));
+      if (!operation) throw new ApiError("Create the paused Search campaign first.", "google_resources_missing", 409);
+      const assets = z.object({
+        campaign: z.string().regex(/^customers\/\d{10}\/campaigns\/\d+$/),
+        ads: z.array(z.string().regex(/^customers\/\d{10}\/adGroupAds\/\d+~\d+$/)).min(1),
+        status: z.enum(["PAUSED", "ACTIVE", "UNKNOWN"]),
+      }).safeParse(operation.responseSummaryJson);
+      const expected = z.object({
+        version: z.number().int(), approvalId: z.string(), totalBudgetMicros: z.number().int().positive().safe(),
+      }).safeParse(operation.requestSummaryJson);
+      if (!assets.success || !expected.success || (active && (operation.status !== "succeeded" || assets.data.status !== "PAUSED"))) {
+        throw new ApiError("Reconcile the Search campaign before changing delivery.", "google_reconcile_required", 409);
+      }
+      if (!["succeeded", "requires_reconciliation"].includes(operation.status)) {
+        throw new ApiError("Wait for the current Google Ads operation.", "busy", 409);
+      }
+      const approved = expected.data;
+      async function verifyDeliveryApproval() {
+        const current = await ownedCampaign(db, campaignId, auth.ownerId);
+        const approval = await activeApproval(db, campaignId, approved.version);
+        if (current.channelsJson.length !== 1 || current.currentVersion !== approved.version ||
+            approval?.id !== approved.approvalId ||
+            approval.operationHash !== await computeOperationHash(db, current, await latestArtifactRows(db, campaignId)) ||
+            !(new Date(`${current.endDate}T00:00:00+03:00`) > new Date())) {
+          throw new ApiError("Approve an unexpired, Google-only campaign before enabling delivery.", "approval_required", 409);
+        }
+      }
+      if (active) await verifyDeliveryApproval();
+      const [claimed] = await db.update(externalOperations).set({ status: "delivery_updating", updatedAt: new Date() })
+        .where(and(eq(externalOperations.id, operation.id), eq(externalOperations.status, operation.status),
+          eq(externalOperations.updatedAt, operation.updatedAt))).returning({ id: externalOperations.id });
+      if (!claimed) throw new ApiError("The Google Ads operation changed. Refresh its status.", "busy", 409);
+      try {
+        const status = await service.changeDelivery(auth.organizationId, {
+          ...assets.data, active, totalBudgetMicros: approved.totalBudgetMicros,
+          beforeMutation: async () => {
+            if (active) await verifyDeliveryApproval();
+            await recordAudit(db, { ownerId: auth.ownerId, campaignId, actorType: "user", actorId: auth.userId,
+              eventType: active ? "execution.google_activation_requested" : "execution.google_pause_requested",
+              metadata: { operationId: operation.id } });
+          },
+        });
+        await db.update(externalOperations).set({
+          status: "succeeded", responseSummaryJson: { ...assets.data, status }, updatedAt: new Date(),
+        }).where(eq(externalOperations.id, operation.id));
+        return reply.header("Cache-Control", "no-store").send({ status });
+      } catch {
+        await db.update(externalOperations).set({
+          status: "requires_reconciliation", responseSummaryJson: { ...assets.data, status: "UNKNOWN" }, updatedAt: new Date(),
+        }).where(eq(externalOperations.id, operation.id));
+        throw new ApiError("Google Ads delivery could not be confirmed. Check the account or retry Pause.", "google_delivery_unknown", 502);
+      }
+    });
+
     api.get("/campaigns/:campaignId/meta-execution", async (request, reply) => {
       const auth = metaAdmin(request);
       const { campaignId } = request.params as { campaignId: string };
@@ -1575,6 +1788,9 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
             !(new Date(`${current.endDate}T00:00:00+03:00`) > new Date())) {
           throw new ApiError("The approved campaign changed or expired.", "approval_required", 409);
         }
+      }
+      if (active && campaign.channelsJson.length !== 1) {
+        throw new ApiError("Use a single-provider campaign to activate the approved budget.", "single_provider_required", 409);
       }
       if (active) await verifyApproval();
       if (operation.status === "delivery_updating" || operation.status === "executing") {
