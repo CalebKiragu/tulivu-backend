@@ -1,0 +1,13 @@
+	@storefront_document {
+		method GET HEAD
+		path / /shop /shop/ /robots.txt /sitemap.xml
+	}
+	handle @storefront_document {
+		route {
+			request_header -Cookie
+			rewrite * /api/storefront-discovery/{host}{path}
+			reverse_proxy {args[0]} {
+				header_down -Set-Cookie
+			}
+		}
+	}

@@ -50,6 +50,11 @@ cat "$work/candidate" > "$config"
 docker exec "$container" caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
 curl --max-time 15 -fsS https://dev.tulivu.app/ -o /dev/null
 curl --max-time 15 -fsS https://tulivu.app/ -o /dev/null
-curl --max-time 15 -fsS --resolve storefront-tls-check.tulivu.app:443:127.0.0.1   https://storefront-tls-check.tulivu.app/ -o /dev/null
+status=$(curl --max-time 15 -sS --resolve storefront-tls-check.tulivu.app:443:127.0.0.1 \
+  -o "$work/probe" -w '%{http_code}' https://storefront-tls-check.tulivu.app/)
+if [[ "$status" != 200 ]]; then
+  [[ "$status" == 404 ]]
+  grep -q 'Storefront unavailable' "$work/probe"
+fi
 test "$(curl --max-time 15 -sS --resolve storefront-tls-check.tulivu.app:443:127.0.0.1 -o /dev/null -w '%{http_code}' https://storefront-tls-check.tulivu.app/api/auth/me)" = 404
 trap - ERR

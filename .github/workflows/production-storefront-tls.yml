@@ -6,6 +6,7 @@ on:
       - .github/workflows/production-storefront-tls.yml
       - infra/scripts/install-production-storefront-tls.sh
       - infra/caddy/storefronts.caddy
+      - infra/caddy/storefront-discovery.caddy
   workflow_dispatch:
   schedule:
     - cron: '21 4 * * 1'
@@ -65,7 +66,9 @@ jobs:
             -e 's/\*\.dev\.tulivu\.app/*.tulivu.app/' \
             -e 's/tulivu-dev-api/tulivu-api/' \
             -e 's@/srv/www/dev@/srv/www/prod@' \
-            infra/caddy/storefronts.caddy > "$work/storefronts.caddy"
+            infra/caddy/storefronts.caddy |
+            awk '/^[[:space:]]*@storefront_read \{/ { while ((getline line < document) > 0) print line; close(document) } { print }' \
+              document=infra/caddy/storefront-discovery.caddy > "$work/storefronts.caddy"
           installer=$(base64 -w0 infra/scripts/install-production-storefront-tls.sh)
           tar -C "$work" -cf - fullchain.pem privkey.pem storefronts.caddy |
             ssh -i "$work/identity" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
