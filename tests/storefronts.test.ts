@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { createTestHarness, SessionClient } from "./helpers/app.js";
+import { renderStorefrontDocument, storefrontKeywords } from "../server/services/storefront-discovery.js";
 
 it("isolates drafts, publishes a snapshot and rejects stale writes", async () => {
   const origin = "https://tulivu.app";
@@ -69,6 +70,11 @@ it("isolates drafts, publishes a snapshot and rejects stale writes", async () =>
     expect((await owner.get("/api/storefront-editor/atelier")).json()).toEqual({ businessId: business.json().business.id });
     expect((await other.get("/api/storefront-editor/atelier")).statusCode).toBe(404);
     expect((await app.inject("/api/storefront-editor/atelier")).statusCode).toBe(401);
+    const discovery = "/api/storefront-discovery/atelier.tulivu.app";
+    const sitemap = await app.inject(`${discovery}/sitemap.xml`);
+    expect(sitemap.statusCode).toBe(200);
+    expect(sitemap.body).toContain("<loc>https://atelier.tulivu.app/</loc>");
+    expect((await app.inject(`${discovery}/robots.txt`)).body).toContain("Sitemap: https://atelier.tulivu.app/sitemap.xml");
 
     const second = await other.post("/api/businesses", {
       name: "Another shop", description: "A small shop in Nairobi.", industry: "Retail", country: "Kenya",
@@ -84,7 +90,21 @@ it("isolates drafts, publishes a snapshot and rejects stale writes", async () =>
     expect((await app.inject(url)).statusCode).toBe(404);
     expect((await app.inject(`${url}/media/${id}`)).statusCode).toBe(404);
     expect((await app.inject("/api/storefronts/atelier")).statusCode).toBe(404);
+    expect((await app.inject(`${discovery}/`)).statusCode).toBe(404);
   } finally {
     await close();
   }
+});
+
+it("renders published HTML and metadata for crawlers without executable merchant markup", () => {
+  const shell = '<head><!-- search-head-start --><!-- search-head-end --></head><body><!-- root-content-start --><!-- root-content-end --></body>';
+  const content = { name: '<script>alert("test")</script>', introduction: "Handmade cookies in Mombasa", phone: "", whatsapp: "", blocks: [] };
+  const url = new URL("https://cookies.tulivu.app/");
+  expect(storefrontKeywords(content)).toContain("cookies");
+  expect(storefrontKeywords({ ...content, keywords: ["Chocolate cookies", "chocolate cookies"] })).toEqual(["chocolate cookies"]);
+  const rendered = renderStorefrontDocument(shell, content, url, "cookies", true);
+  expect(rendered).toContain('<link rel="canonical" href="https://cookies.tulivu.app/">');
+  expect(rendered).toContain("<p>Handmade cookies in Mombasa</p>");
+  expect(rendered).toContain('<script type="application/ld+json">');
+  expect(rendered).not.toContain('<script>alert("test")</script>');
 });

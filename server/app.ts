@@ -1,3 +1,4 @@
+import { registerStorefrontDiscovery } from "./services/storefront-discovery.js";
 import { maxMediaBytes, mediaExists, sendMedia, storeMedia } from "./services/storefront-media.js";
 import { createGoogleAdsService, GoogleAdsError } from "./integrations/google-ads.js";
 import { externalOperations } from "./db/schema.js";
@@ -368,6 +369,7 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
     return sendMedia(reply.header("Cache-Control", "public, max-age=30"), config.assetsDir, published.businessId, id, request.headers.range);
   });
 
+  registerStorefrontDiscovery(app, db, config.frontendUrl);
   registerStorefrontCheckout(app, db, config);
 
   const publicAuthPaths = new Set([

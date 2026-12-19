@@ -25,6 +25,7 @@ export const storefrontContent = z.object({
   gallery: media,
   logo: image,
   banner: image,
+  keywords: z.array(z.string().trim().min(2).max(64)).max(8).optional(),
   theme: z.object({
     accent: color,
     surface: color,
