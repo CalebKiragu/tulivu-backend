@@ -288,6 +288,12 @@ them to the staging process at runtime. Rerun the deploy after setting the
 test key. The webhook supplies confirmation but a browser redirect alone
 does not mark an order paid.
 
+The production deploy reads `MERCHANT_VERIFICATION_KEY` from the backend
+repository's GitHub `prod` environment. Use a dedicated production key and
+preserve it for previously submitted documents. Run the backend deploy
+workflow manually after provisioning the key so the running process reloads
+its environment even when the image revision is unchanged.
+
 ### Meta paused campaign pilot
 
 Set the `dev` environment variables `META_APP_ID`,

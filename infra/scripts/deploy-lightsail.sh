@@ -4,6 +4,7 @@ umask 077
 
 environment="${1:-}"
 revision="${2:-}"
+trigger="${3:-}"
 [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
 case "$environment" in
   prod) app=tulivu-api; port=8787; domain=api.tulivu.app ;;
@@ -18,6 +19,9 @@ if [[ "$environment" == dev ]]; then
   for optional_env in "$root/dev/api-checkout.env" "$root/dev/api-meta.env" "$root/dev/api-google-ads.env"; do
     if [[ -s "$optional_env" ]]; then runtime_env+=(--env-file "$optional_env"); fi
   done
+fi
+if [[ "$environment" == prod && -s "$root/prod/api-verification.env" ]]; then
+  runtime_env+=(--env-file "$root/prod/api-verification.env")
 fi
 ca="$root/global-bundle.pem"
 assets="/home/ubuntu/tulivu-assets/$environment"
@@ -38,7 +42,7 @@ check_health() {
     python3 -c 'import json,sys; body=json.load(sys.stdin); sys.exit(not (body.get("ok") and body.get("revision")==sys.argv[1]))' "$revision"
 }
 
-if [[ "$(docker inspect -f '{{.Config.Image}}' "$app")" == "$image" ]] && check_health "https://$domain"; then
+if [[ "$trigger" != workflow_dispatch && "$(docker inspect -f '{{.Config.Image}}' "$app")" == "$image" ]] && check_health "https://$domain"; then
   echo "$environment already runs $revision"
   exit 0
 fi
