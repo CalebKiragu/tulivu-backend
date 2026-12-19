@@ -1,10 +1,11 @@
+import { maxMediaBytes, mediaExists, sendMedia, storeMedia } from "./services/storefront-media.js";
 import { createGoogleAdsService, GoogleAdsError } from "./integrations/google-ads.js";
 import { externalOperations } from "./db/schema.js";
 import { activeSubaccount, registerStorefrontCheckout } from "./integrations/storefront-checkout.js";
 import { paystackRequest, paystackSecret } from "./integrations/paystack.js";
 import { openVerification, sealVerification, verificationDecision, verificationInput, verificationKey } from "./services/merchant-verification.js";
 import { merchantVerifications } from "./db/schema.js";
-import { changePublication, claimHostname, getPublishedStorefront, saveStorefront } from "./services/storefronts.js";
+import { changePublication, claimHostname, getPublishedStorefront, saveStorefront, storefrontContent } from "./services/storefronts.js";
 import { storefronts } from "./db/schema.js";
 import { readAdminDashboard } from "./services/admin.js";
 import { announcementInput, queueAnnouncement, readAnnouncements, createNotificationSweep, policyInput, preferenceInput, readPolicy, readPreferences, savePolicy, savePreferences } from "./services/notifications.js";
@@ -132,6 +133,7 @@ declare module "@fastify/secure-session" {
     organizationId: string;
     oauthState?: string;
     oauthReturnTo?: string;
+    oauthCountryCode?: string;
     googleAdsOAuth?: { state: string; verifier: string; organizationId: string; userId: string; expires: number };
     metaOAuth?: { state: string; organizationId: string; userId: string; expires: number };
   }
@@ -348,10 +350,21 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
     reply.header("Vary", "Origin");
     const published = /^[a-z0-9-]{1,96}$/.test(slug) ? await getPublishedStorefront(db, slug) : null;
     if (!published) return reply.header("Cache-Control", "no-store").code(404).send({ error: "Storefront not found." });
-    const { settlementStatus, ...page } = published;
+    const { settlementStatus, businessId: _businessId, ...page } = published;
     return reply.header("Cache-Control", "public, max-age=30, s-maxage=30").send({
       ...page, checkoutEnabled: settlementStatus === "approved" && Boolean(paystackSecret(config.isProduction && config.frontendUrl === "https://tulivu.app")),
     });
+  });
+
+  app.get<{ Params: { slug: string; id: string } }>("/api/storefronts/:slug/media/:id", async (request, reply) => {
+    const { slug, id } = request.params;
+    if (!/^[a-z0-9-]{1,96}$/.test(slug)) return reply.code(404).send();
+    const published = await getPublishedStorefront(db, slug);
+    const content = storefrontContent.safeParse(published?.content);
+    if (!published || !content.success || ![...(content.data.gallery ?? []), ...content.data.blocks.flatMap((block) => block.media ?? [])].includes(id)) {
+      return reply.code(404).send();
+    }
+    return sendMedia(reply.header("Cache-Control", "public, max-age=30"), config.assetsDir, published.businessId, id, request.headers.range);
   });
 
   registerStorefrontCheckout(app, db, config);
@@ -431,6 +444,7 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
           password: z.string().min(10).max(200),
           displayName: z.string().trim().min(1).max(120),
           organizationName: z.string().trim().min(1).max(120),
+          countryCode: z.string().regex(/^[A-Z]{2}$/).optional(),
           timezone: z.string().trim().min(1).max(80).optional(),
         }),
         request.body,
@@ -466,7 +480,9 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
       }
       const state = randomBytes(16).toString("hex");
       request.session.set("oauthState", state);
-      request.session.set("oauthReturnTo", workspaceReturnPath((request.query as { returnTo?: unknown }).returnTo));
+      const query = request.query as { returnTo?: unknown; countryCode?: unknown };
+      request.session.set("oauthReturnTo", workspaceReturnPath(query.returnTo));
+      request.session.set("oauthCountryCode", z.string().regex(/^[A-Z]{2}$/).safeParse(query.countryCode).data);
       const callbackUrl =
         context.config.google.callbackUrl ??
         `${request.protocol}://${request.host}/api/auth/google/callback`;
@@ -490,6 +506,8 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
       }
       const savedState = request.session.get("oauthState");
       const returnTo = workspaceReturnPath(request.session.get("oauthReturnTo"));
+      const countryCode = request.session.get("oauthCountryCode");
+      request.session.set("oauthCountryCode", undefined);
       request.session.set("oauthState", "");
       request.session.set("oauthReturnTo", "");
       if (!savedState || savedState !== query.state) {
@@ -529,6 +547,7 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
         email,
         displayName: name ?? email.split("@")[0] ?? "User",
         googleSubject: sub,
+        countryCode,
       });
 
       request.session.set("userId", auth.userId);
@@ -663,6 +682,22 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
       return { auth, business };
     }
 
+    api.addContentTypeParser(["image/jpeg", "image/png", "image/webp", "video/mp4", "video/webm"], { parseAs: "buffer", bodyLimit: maxMediaBytes },
+      (_request, body, done) => done(null, body));
+
+    api.post("/businesses/:businessId/storefront/media", { bodyLimit: maxMediaBytes, config: { rateLimit: { max: 12, timeWindow: "1 minute" } } }, async (request, reply) => {
+      const { business } = await storefrontBusiness(request, true);
+      if (!Buffer.isBuffer(request.body)) throw new ApiError("Choose an image or video.", "invalid_media", 400);
+      const id = await storeMedia(config.assetsDir, business.id, request.body, request.headers["content-type"] ?? "");
+      if (!id) throw new ApiError("Upload a supported file within the size and storefront limits.", "invalid_media", 400);
+      return reply.code(201).send({ id });
+    });
+
+    api.get<{ Params: { businessId: string; id: string } }>("/businesses/:businessId/storefront/media/:id", async (request, reply) => {
+      const { business } = await storefrontBusiness(request);
+      return sendMedia(reply.header("Cache-Control", "private, no-store"), config.assetsDir, business.id, request.params.id, request.headers.range);
+    });
+
     api.get("/businesses/:businessId/storefront", async (request, reply) => {
       const { business } = await storefrontBusiness(request);
       const [row] = await db.select().from(storefronts).where(eq(storefronts.businessId, business.id));
@@ -675,6 +710,10 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
     api.put("/businesses/:businessId/storefront", { bodyLimit: 96_000 }, async (request, reply) => {
       const { business } = await storefrontBusiness(request, true);
       const { revision, draft } = parse(saveStorefront, request.body);
+      const media = new Set([...(draft.gallery ?? []), ...draft.blocks.flatMap((block) => block.media ?? [])]);
+      if (media.size > 40 || !(await Promise.all([...media].map((id) => mediaExists(config.assetsDir, business.id, id)))).every(Boolean)) {
+        throw new ApiError("Some media no longer belongs to this storefront.", "invalid_media", 400);
+      }
       const label = business.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 48).replace(/^-+|-+$/g, "");
       const [row] = revision === 0
         ? await db.insert(storefronts).values({ businessId: business.id, slug: `${label || "shop"}-${business.id}`, draft })

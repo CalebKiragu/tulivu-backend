@@ -256,9 +256,11 @@ its private key and certificate at the paths in
 main config. Validate the configuration before reloading, then check TLS and
 the storefront-only API routes before setting the web repo
 `STOREFRONT_DEV_DOMAIN` Actions variable to `dev.tulivu.app` and redeploying.
-Production needs a separate `*.tulivu.app` certificate and equivalent
-production-only ingress rule. Online payments are independent of storefront
-publication.
+For production, the **Production storefront TLS** workflow uses the
+production Route 53 validation role to renew the `*.tulivu.app` certificate
+and reload the production-only Caddy rules. Set `STOREFRONT_PROD_DOMAIN`
+to `tulivu.app` in the web repository after wildcard DNS and HTTPS work.
+Online payments are independent of storefront publication.
 
 ### Staging merchant verification and Paystack
 

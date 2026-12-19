@@ -23,7 +23,7 @@ export interface AuthContext {
   ownerId: string;
   role: OrgRole;
   tourPending: boolean;
-  user: { id: string; email: string; displayName: string };
+  user: { id: string; email: string; displayName: string; countryCode?: string | null };
   organization: { id: string; name: string; slug: string; timezone: string; ownerId: string };
 }
 
@@ -71,7 +71,7 @@ async function uniqueOrgSlug(db: Database, name: string): Promise<string> {
 
 export async function registerAccount(
   db: Database,
-  input: { email: string; password: string; displayName: string; organizationName: string; timezone?: string },
+  input: { email: string; password: string; displayName: string; organizationName: string; timezone?: string; countryCode?: string },
 ): Promise<AuthContext> {
   const email = normalizeEmail(input.email);
   const displayName = input.displayName.trim();
@@ -93,6 +93,7 @@ export async function registerAccount(
       id: userId,
       email,
       displayName,
+      countryCode: input.countryCode,
       passwordHash: hashPassword(input.password),
       tourPending: true,
     });
@@ -118,7 +119,7 @@ export async function registerAccount(
     ownerId: userId,
     role: "owner",
     tourPending: true,
-    user: { id: userId, email, displayName },
+    user: { id: userId, email, displayName, countryCode: input.countryCode ?? null },
     organization: {
       id: organizationId,
       name: organizationName,
@@ -131,7 +132,7 @@ export async function registerAccount(
 
 export async function loginOrCreateGoogleAccount(
   db: Database,
-  input: { email: string; displayName: string; googleSubject: string },
+  input: { email: string; displayName: string; googleSubject: string; countryCode?: string },
 ): Promise<AuthContext> {
   const email = normalizeEmail(input.email);
   const displayName = input.displayName.trim() || email.split("@")[0] || "User";
@@ -153,6 +154,7 @@ export async function loginOrCreateGoogleAccount(
       id: userId,
       email,
       displayName,
+      countryCode: input.countryCode,
       passwordHash: null,
       emailVerifiedAt: new Date(),
       tourPending: true,
@@ -179,7 +181,7 @@ export async function loginOrCreateGoogleAccount(
     ownerId: userId,
     role: "owner",
     tourPending: true,
-    user: { id: userId, email, displayName },
+    user: { id: userId, email, displayName, countryCode: input.countryCode ?? null },
     organization: {
       id: organizationId,
       name: organizationName,
@@ -231,6 +233,7 @@ export async function resolveAuthContext(
       id: selected.user.id,
       email: selected.user.email,
       displayName: selected.user.displayName,
+      countryCode: selected.user.countryCode,
     },
     organization: {
       id: selected.organization.id,

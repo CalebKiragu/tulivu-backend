@@ -52,7 +52,7 @@ export class SessionClient {
   async request(
     method: InjectOptions["method"],
     url: string,
-    payload?: Record<string, unknown>,
+    payload?: InjectOptions["payload"],
     headers?: Record<string, string>,
   ): Promise<InjectResponse> {
     const response = await this.app.inject({

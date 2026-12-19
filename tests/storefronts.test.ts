@@ -8,9 +8,10 @@ it("isolates drafts, publishes a snapshot and rejects stale writes", async () =>
     async function merchant(email: string) {
       const client = new SessionClient(app);
       const response = await client.post("/api/auth/register", {
-        email, password: "valid-long-passphrase", displayName: "Test Merchant", organizationName: email,
+        email, password: "valid-long-passphrase", displayName: "Test Merchant", organizationName: email, countryCode: "KE",
       });
       expect(response.statusCode).toBe(201);
+      expect((await client.get("/api/auth/me")).json().auth.user.countryCode).toBe("KE");
       return client;
     }
     const owner = await merchant("storefront-owner@example.net");
@@ -22,7 +23,15 @@ it("isolates drafts, publishes a snapshot and rejects stale writes", async () =>
     });
     expect(business.statusCode, business.body).toBe(201);
     const path = `/api/businesses/${business.json().business.id}/storefront`;
-    const draft = { name: "Test Atelier", introduction: "Crafted locally", phone: "", whatsapp: "", blocks: [] };
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aXw0AAAAASUVORK5CYII=", "base64");
+    const upload = (client: SessionClient) => client.request("POST", `${path}/media`, png, { origin, "content-type": "image/png" });
+    expect((await upload(other)).statusCode).toBe(404);
+    const uploaded = await upload(owner);
+    expect(uploaded.statusCode, uploaded.body).toBe(201);
+    const id = uploaded.json().id;
+    expect((await other.get(`${path}/media/${id}`)).statusCode).toBe(404);
+    expect((await owner.get(`${path}/media/${id}`)).rawPayload.equals(png)).toBe(true);
+    const draft = { name: "Test Atelier", introduction: "Crafted locally", phone: "", whatsapp: "", blocks: [], gallery: [id] };
     const put = (revision: number, content = draft) => owner.request("PUT", path, { revision, draft: content }, { origin });
     const publish = (revision: number, publish = true) =>
       owner.request("POST", `${path}/publication`, { revision, publish }, { origin });
@@ -35,7 +44,11 @@ it("isolates drafts, publishes a snapshot and rejects stale writes", async () =>
     expect(saved.statusCode, saved.body).toBe(200);
     const url = `/api/storefronts/${saved.json().slug}`;
     expect((await app.inject(url)).statusCode).toBe(404);
+    expect((await app.inject(`${url}/media/${id}`)).statusCode).toBe(404);
     expect((await publish(1)).statusCode).toBe(200);
+    const partial = await app.inject({ url: `${url}/media/${id}`, headers: { range: "bytes=0-7" } });
+    expect(partial.statusCode).toBe(206);
+    expect(partial.rawPayload.equals(png.subarray(0, 8))).toBe(true);
     const publicResponse = await app.inject(url);
     expect(publicResponse.json()).toMatchObject({ content: draft });
     expect(publicResponse.headers["set-cookie"]).toBeUndefined();
@@ -56,11 +69,13 @@ it("isolates drafts, publishes a snapshot and rejects stale writes", async () =>
       socialUrls: [], brandProfile: {},
     });
     const secondPath = `/api/businesses/${second.json().business.id}/storefront`;
-    expect((await other.request("PUT", secondPath, { revision: 0, draft }, { origin })).statusCode).toBe(200);
+    expect((await other.request("PUT", secondPath, { revision: 0, draft }, { origin })).statusCode).toBe(400);
+    expect((await other.request("PUT", secondPath, { revision: 0, draft: { ...draft, gallery: [] } }, { origin })).statusCode).toBe(200);
     expect((await claim(other, secondPath, 1, "atelier")).statusCode).toBe(409);
     expect((await claim(other, secondPath, 1, "ate-l1er")).statusCode).toBe(409);
     expect((await publish(4, false)).statusCode).toBe(200);
     expect((await app.inject(url)).statusCode).toBe(404);
+    expect((await app.inject(`${url}/media/${id}`)).statusCode).toBe(404);
     expect((await app.inject("/api/storefronts/atelier")).statusCode).toBe(404);
   } finally {
     await close();
