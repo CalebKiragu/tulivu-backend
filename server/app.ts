@@ -5,7 +5,7 @@ import { activeSubaccount, registerStorefrontCheckout } from "./integrations/sto
 import { paystackRequest, paystackSecret } from "./integrations/paystack.js";
 import { openVerification, sealVerification, verificationDecision, verificationInput, verificationKey } from "./services/merchant-verification.js";
 import { merchantVerifications } from "./db/schema.js";
-import { changePublication, claimHostname, getPublishedStorefront, saveStorefront, storefrontContent } from "./services/storefronts.js";
+import { changePublication, claimHostname, getEditableStorefrontBusiness, getPublishedStorefront, saveStorefront, storefrontContent, storefrontMedia } from "./services/storefronts.js";
 import { storefronts } from "./db/schema.js";
 import { readAdminDashboard } from "./services/admin.js";
 import { announcementInput, queueAnnouncement, readAnnouncements, createNotificationSweep, policyInput, preferenceInput, readPolicy, readPreferences, savePolicy, savePreferences } from "./services/notifications.js";
@@ -352,7 +352,8 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
     if (!published) return reply.header("Cache-Control", "no-store").code(404).send({ error: "Storefront not found." });
     const { settlementStatus, businessId: _businessId, ...page } = published;
     return reply.header("Cache-Control", "public, max-age=30, s-maxage=30").send({
-      ...page, checkoutEnabled: settlementStatus === "approved" && Boolean(paystackSecret(config.isProduction && config.frontendUrl === "https://tulivu.app")),
+      ...page, verified: settlementStatus === "approved",
+      checkoutEnabled: settlementStatus === "approved" && Boolean(paystackSecret(config.isProduction && config.frontendUrl === "https://tulivu.app")),
     });
   });
 
@@ -361,7 +362,7 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
     if (!/^[a-z0-9-]{1,96}$/.test(slug)) return reply.code(404).send();
     const published = await getPublishedStorefront(db, slug);
     const content = storefrontContent.safeParse(published?.content);
-    if (!published || !content.success || ![...(content.data.gallery ?? []), ...content.data.blocks.flatMap((block) => block.media ?? [])].includes(id)) {
+    if (!published || !content.success || !storefrontMedia(content.data).includes(id)) {
       return reply.code(404).send();
     }
     return sendMedia(reply.header("Cache-Control", "public, max-age=30"), config.assetsDir, published.businessId, id, request.headers.range);
@@ -698,19 +699,30 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
       return sendMedia(reply.header("Cache-Control", "private, no-store"), config.assetsDir, business.id, request.params.id, request.headers.range);
     });
 
+    api.get<{ Params: { slug: string } }>("/storefront-editor/:slug", async (request, reply) => {
+      const auth = request.authContext;
+      const { slug } = request.params;
+      const editor = auth && (auth.role === "owner" || auth.role === "admin") && /^[a-z0-9-]{1,96}$/.test(slug)
+        ? await getEditableStorefrontBusiness(db, slug, auth.ownerId) : null;
+      if (!editor) throw new ApiError("Storefront not found.", "not_found", 404);
+      return reply.header("Cache-Control", "no-store").send(editor);
+    });
+
     api.get("/businesses/:businessId/storefront", async (request, reply) => {
       const { business } = await storefrontBusiness(request);
       const [row] = await db.select().from(storefronts).where(eq(storefronts.businessId, business.id));
-      return reply.header("Cache-Control", "no-store").send(row ?? {
+      const [verification] = await db.select({ status: merchantVerifications.status }).from(merchantVerifications)
+        .where(eq(merchantVerifications.businessId, business.id));
+      return reply.header("Cache-Control", "no-store").send({ ...(row ?? {
         slug: null, hostnameSlug: null, revision: 0, publishedAt: null,
         draft: { name: business.name, introduction: business.description, phone: "", whatsapp: "", blocks: [] },
-      });
+      }), verified: verification?.status === "approved" });
     });
 
     api.put("/businesses/:businessId/storefront", { bodyLimit: 96_000 }, async (request, reply) => {
       const { business } = await storefrontBusiness(request, true);
       const { revision, draft } = parse(saveStorefront, request.body);
-      const media = new Set([...(draft.gallery ?? []), ...draft.blocks.flatMap((block) => block.media ?? [])]);
+      const media = new Set(storefrontMedia(draft));
       if (media.size > 40 || !(await Promise.all([...media].map((id) => mediaExists(config.assetsDir, business.id, id)))).every(Boolean)) {
         throw new ApiError("Some media no longer belongs to this storefront.", "invalid_media", 400);
       }

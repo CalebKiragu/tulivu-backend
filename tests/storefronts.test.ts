@@ -31,7 +31,9 @@ it("isolates drafts, publishes a snapshot and rejects stale writes", async () =>
     const id = uploaded.json().id;
     expect((await other.get(`${path}/media/${id}`)).statusCode).toBe(404);
     expect((await owner.get(`${path}/media/${id}`)).rawPayload.equals(png)).toBe(true);
-    const draft = { name: "Test Atelier", introduction: "Crafted locally", phone: "", whatsapp: "", blocks: [], gallery: [id] };
+    const theme = { accent: "#81253e", surface: "#fffdf6", font: "serif", scale: "large", alignment: "center", galleryPosition: "before", bannerPosition: "bottom" };
+    const draft = { name: "Test Atelier", introduction: "Crafted locally", phone: "", whatsapp: "",
+      blocks: [{ type: "about", title: "Our story", description: "", layout: "side" }], logo: id, banner: id, gallery: [id], theme };
     const put = (revision: number, content = draft) => owner.request("PUT", path, { revision, draft: content }, { origin });
     const publish = (revision: number, publish = true) =>
       owner.request("POST", `${path}/publication`, { revision, publish }, { origin });
@@ -39,6 +41,8 @@ it("isolates drafts, publishes a snapshot and rejects stale writes", async () =>
     expect((await other.request("PUT", path, { revision: 0, draft }, { origin })).statusCode).toBe(404);
     expect((await owner.request("PUT", path, { revision: 0, draft }, { origin: "https://outside.example" })).statusCode).toBe(403);
     expect((await put(0, { ...draft, whatsapp: "javascript:alert(1)" })).statusCode).toBe(400);
+    expect((await put(0, { ...draft, theme: { ...theme, accent: "url(https://outside.example)" } })).statusCode).toBe(400);
+    expect((await put(0, { ...draft, logo: id.replace(/\.png$/, ".mp4") })).statusCode).toBe(400);
 
     const saved = await put(0);
     expect(saved.statusCode, saved.body).toBe(200);
@@ -62,6 +66,9 @@ it("isolates drafts, publishes a snapshot and rejects stale writes", async () =>
     expect((await claim(other, path, 3, "atelier")).statusCode).toBe(404);
     expect((await claim(owner, path, 3, "atelier")).json().hostnameSlug).toBe("atelier");
     expect((await app.inject("/api/storefronts/atelier")).json().content.name).toBe("Test Atelier");
+    expect((await owner.get("/api/storefront-editor/atelier")).json()).toEqual({ businessId: business.json().business.id });
+    expect((await other.get("/api/storefront-editor/atelier")).statusCode).toBe(404);
+    expect((await app.inject("/api/storefront-editor/atelier")).statusCode).toBe(401);
 
     const second = await other.post("/api/businesses", {
       name: "Another shop", description: "A small shop in Nairobi.", industry: "Retail", country: "Kenya",
@@ -70,7 +77,7 @@ it("isolates drafts, publishes a snapshot and rejects stale writes", async () =>
     });
     const secondPath = `/api/businesses/${second.json().business.id}/storefront`;
     expect((await other.request("PUT", secondPath, { revision: 0, draft }, { origin })).statusCode).toBe(400);
-    expect((await other.request("PUT", secondPath, { revision: 0, draft: { ...draft, gallery: [] } }, { origin })).statusCode).toBe(200);
+    expect((await other.request("PUT", secondPath, { revision: 0, draft: { ...draft, logo: undefined, banner: undefined, gallery: [] } }, { origin })).statusCode).toBe(200);
     expect((await claim(other, secondPath, 1, "atelier")).statusCode).toBe(409);
     expect((await claim(other, secondPath, 1, "ate-l1er")).statusCode).toBe(409);
     expect((await publish(4, false)).statusCode).toBe(200);

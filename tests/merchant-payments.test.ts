@@ -49,7 +49,9 @@ it("protects encrypted verification and accepts payment only after provider conf
       client.request(method, path, body, { origin });
     const saved = await write(owner, "PUT", store, { revision: 0, draft });
     const live = await write(owner, "POST", `${store}/publication`, { revision: 1, publish: true });
-    const checkout = `/api/storefronts/${saved.json().slug}/checkout`;
+    const publicStore = `/api/storefronts/${saved.json().slug}`;
+    const checkout = `${publicStore}/checkout`;
+    expect((await app.inject(publicStore)).json().verified).toBe(false);
     const order = { reference, email: "buyer@example.net", productIndex: 0, publishedAt: live.json().publishedAt, amount: 1 };
     expect((await owner.post(checkout, order)).statusCode).toBe(409);
 
@@ -69,6 +71,8 @@ it("protects encrypted verification and accepts payment only after provider conf
     expect((await reviewer.client.get(`${review}/documents/identity`)).headers["content-disposition"]).toContain("attachment");
     const approved = await write(reviewer.client, "POST", review, { decision: "approved", subaccount: "ACCT_testmerch" });
     expect(approved.statusCode, approved.body).toBe(200);
+    expect((await app.inject(publicStore)).json().verified).toBe(true);
+    expect((await owner.get(store)).json().verified).toBe(true);
     expect((await owner.post(checkout, order)).json().checkoutUrl).toBe("https://checkout.paystack.com/test");
     expect((await owner.post(checkout, order)).statusCode).toBe(409);
     const payment = `/api/payments/${reference}`;
