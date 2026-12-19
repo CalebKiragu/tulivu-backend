@@ -3,7 +3,7 @@ import type { Database } from "../db/client.js";
 import { getPublishedStorefront, storefrontContent } from "./storefronts.js";
 
 type StoreContent = typeof storefrontContent._output;
-const publicCache = "public, max-age=30, s-maxage=30";
+const publicCache = "public, no-cache";
 const fallbackShell = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><!-- search-head-start --><!-- search-head-end --></head><body><main><!-- root-content-start --><!-- root-content-end --></main></body></html>';
 
 const escape = (text: string) => text.replace(/[&<>"']/g, (character) =>
@@ -22,6 +22,15 @@ export function storefrontKeywords(content: StoreContent) {
     }
   }
   return [...counts].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([word]) => word);
+}
+
+export function storefrontSearch(draft: unknown, published?: unknown) {
+  const describe = (value: unknown) => {
+    const parsed = storefrontContent.safeParse(value);
+    if (!parsed.success) return null;
+    return { keywords: storefrontKeywords(parsed.data), source: parsed.data.keywords?.length ? "custom" : "automatic" };
+  };
+  return { draft: describe(draft), published: describe(published) };
 }
 
 export function renderStorefrontDocument(shell: string, content: StoreContent, canonical: URL, slug: string, indexable: boolean) {

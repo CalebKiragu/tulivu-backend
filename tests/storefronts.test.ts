@@ -70,6 +70,17 @@ it("isolates drafts, publishes a snapshot and rejects stale writes", async () =>
     expect((await owner.get("/api/storefront-editor/atelier")).json()).toEqual({ businessId: business.json().business.id });
     expect((await other.get("/api/storefront-editor/atelier")).statusCode).toBe(404);
     expect((await app.inject("/api/storefront-editor/atelier")).statusCode).toBe(401);
+    const beforePivot = (await owner.get(path)).json().search;
+    expect(beforePivot.published).toMatchObject({ source: "automatic", keywords: expect.arrayContaining(["atelier"]) });
+    const pivot = { ...draft, name: "New Atelier", keywords: ["Nairobi artisan gifts", "Handmade homewares"] };
+    const publishPivot = (revision: number, content: typeof pivot) =>
+      owner.request("PUT", path, { revision, draft: content, publish: true }, { origin });
+    expect((await publishPivot(4, { ...pivot, keywords: Array.from({ length: 9 }, (_, index) => `Phrase ${index}`) })).statusCode).toBe(400);
+    const pivoted = await publishPivot(4, pivot);
+    expect(pivoted.statusCode, pivoted.body).toBe(200);
+    expect(pivoted.json().search.published).toEqual({ source: "custom", keywords: ["nairobi artisan gifts", "handmade homewares"] });
+    expect((await app.inject("/api/storefronts/atelier")).json().content.name).toBe("New Atelier");
+    expect((await publishPivot(4, pivot)).statusCode).toBe(409);
     const discovery = "/api/storefront-discovery/atelier.tulivu.app";
     const sitemap = await app.inject(`${discovery}/sitemap.xml`);
     expect(sitemap.statusCode).toBe(200);
@@ -86,7 +97,7 @@ it("isolates drafts, publishes a snapshot and rejects stale writes", async () =>
     expect((await other.request("PUT", secondPath, { revision: 0, draft: { ...draft, logo: undefined, banner: undefined, gallery: [] } }, { origin })).statusCode).toBe(200);
     expect((await claim(other, secondPath, 1, "atelier")).statusCode).toBe(409);
     expect((await claim(other, secondPath, 1, "ate-l1er")).statusCode).toBe(409);
-    expect((await publish(4, false)).statusCode).toBe(200);
+    expect((await publish(5, false)).statusCode).toBe(200);
     expect((await app.inject(url)).statusCode).toBe(404);
     expect((await app.inject(`${url}/media/${id}`)).statusCode).toBe(404);
     expect((await app.inject("/api/storefronts/atelier")).statusCode).toBe(404);

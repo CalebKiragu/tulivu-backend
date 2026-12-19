@@ -45,6 +45,7 @@ export function storefrontMedia(content: z.infer<typeof storefrontContent>) {
 export const saveStorefront = z.object({
   revision: z.number().int().nonnegative(),
   draft: storefrontContent,
+  publish: z.boolean().optional(),
 });
 export const changePublication = z.object({ revision: z.number().int().positive(), publish: z.boolean() });
 

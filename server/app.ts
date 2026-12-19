@@ -1,4 +1,4 @@
-import { registerStorefrontDiscovery } from "./services/storefront-discovery.js";
+import { registerStorefrontDiscovery, storefrontSearch } from "./services/storefront-discovery.js";
 import { maxMediaBytes, mediaExists, sendMedia, storeMedia } from "./services/storefront-media.js";
 import { createGoogleAdsService, GoogleAdsError } from "./integrations/google-ads.js";
 import { externalOperations } from "./db/schema.js";
@@ -352,7 +352,7 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
     const published = /^[a-z0-9-]{1,96}$/.test(slug) ? await getPublishedStorefront(db, slug) : null;
     if (!published) return reply.header("Cache-Control", "no-store").code(404).send({ error: "Storefront not found." });
     const { settlementStatus, businessId: _businessId, ...page } = published;
-    return reply.header("Cache-Control", "public, max-age=30, s-maxage=30").send({
+    return reply.header("Cache-Control", "public, no-cache").send({
       ...page, verified: settlementStatus === "approved",
       checkoutEnabled: settlementStatus === "approved" && Boolean(paystackSecret(config.isProduction && config.frontendUrl === "https://tulivu.app")),
     });
@@ -715,27 +715,39 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
       const [row] = await db.select().from(storefronts).where(eq(storefronts.businessId, business.id));
       const [verification] = await db.select({ status: merchantVerifications.status }).from(merchantVerifications)
         .where(eq(merchantVerifications.businessId, business.id));
-      return reply.header("Cache-Control", "no-store").send({ ...(row ?? {
+      const storefront = row ?? {
         slug: null, hostnameSlug: null, revision: 0, publishedAt: null,
         draft: { name: business.name, introduction: business.description, phone: "", whatsapp: "", blocks: [] },
-      }), verified: verification?.status === "approved" });
+        published: null,
+      };
+      return reply.header("Cache-Control", "no-store").send({
+        ...storefront, verified: verification?.status === "approved", search: storefrontSearch(storefront.draft, storefront.published),
+      });
     });
 
     api.put("/businesses/:businessId/storefront", { bodyLimit: 96_000 }, async (request, reply) => {
-      const { business } = await storefrontBusiness(request, true);
-      const { revision, draft } = parse(saveStorefront, request.body);
+      const { auth, business } = await storefrontBusiness(request, true);
+      const { revision, draft, publish } = parse(saveStorefront, request.body);
       const media = new Set(storefrontMedia(draft));
       if (media.size > 40 || !(await Promise.all([...media].map((id) => mediaExists(config.assetsDir, business.id, id)))).every(Boolean)) {
         throw new ApiError("Some media no longer belongs to this storefront.", "invalid_media", 400);
       }
       const label = business.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 48).replace(/^-+|-+$/g, "");
-      const [row] = revision === 0
-        ? await db.insert(storefronts).values({ businessId: business.id, slug: `${label || "shop"}-${business.id}`, draft })
-          .onConflictDoNothing().returning()
-        : await db.update(storefronts).set({ draft, revision: revision + 1 })
-          .where(and(eq(storefronts.businessId, business.id), eq(storefronts.revision, revision))).returning();
-      if (!row) throw new ApiError("The storefront changed. Reload before saving again.", "storefront_conflict", 409);
-      return reply.header("Cache-Control", "no-store").send(row);
+      const row = await db.transaction(async (tx) => {
+        const publication = publish ? { published: draft, publishedAt: new Date() } : {};
+        const [updated] = revision === 0
+          ? await tx.insert(storefronts).values({ businessId: business.id, slug: `${label || "shop"}-${business.id}`, draft, ...publication })
+            .onConflictDoNothing().returning()
+          : await tx.update(storefronts).set({ draft, revision: revision + 1, ...publication })
+            .where(and(eq(storefronts.businessId, business.id), eq(storefronts.revision, revision))).returning();
+        if (!updated) throw new ApiError("The storefront changed. Reload before saving again.", "storefront_conflict", 409);
+        if (publish) await recordAudit(tx, {
+          ownerId: auth.ownerId, actorType: "user", actorId: auth.userId, eventType: "storefront.published",
+          metadata: { businessId: business.id, revision: updated.revision },
+        });
+        return updated;
+      });
+      return reply.header("Cache-Control", "no-store").send({ ...row, search: storefrontSearch(row.draft, row.published) });
     });
 
     api.get("/businesses/:businessId/verification", async (request, reply) => {
@@ -816,7 +828,7 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
         });
         return updated;
       });
-      return reply.header("Cache-Control", "no-store").send(row);
+      return reply.header("Cache-Control", "no-store").send({ ...row, search: storefrontSearch(row.draft, row.published) });
     });
 
     api.patch("/businesses/:businessId", async (request) => {
