@@ -26,6 +26,20 @@ afterAll(async () => {
 });
 
 describe("authentication acceptance", () => {
+  it("clears the cookie on sign-out and accepts repeated sign-outs", async () => {
+    const client = new SessionClient(harness.app);
+    expect((await client.post("/api/auth/register", {
+      email: "signout@example.com", password: "correct-horse-battery",
+      displayName: "Sign-out Owner", organizationName: "Sign-out Workspace",
+    })).statusCode).toBe(201);
+    expect((await client.request("POST", "/api/auth/logout", {}, { origin: "https://outside.example" })).statusCode).toBe(403);
+    expect((await client.get("/api/auth/me")).statusCode).toBe(200);
+    expect((await client.request("POST", "/api/auth/logout", {}, { origin: "https://tulivu.app" })).statusCode).toBe(200);
+    expect((await client.get("/api/auth/me")).statusCode).toBe(401);
+    expect((await client.post("/api/auth/logout")).statusCode).toBe(200);
+    expect((await anonymous.post("/api/auth/logout")).statusCode).toBe(200);
+  });
+
   it("blocks workspace requests when authentication is required", async () => {
     const response = await anonymous.get("/api/overview");
     expect(response.statusCode).toBe(401);

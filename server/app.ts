@@ -384,6 +384,7 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
   await app.register(async (api) => {
     api.addHook("preHandler", async (request) => {
       const path = request.url.split("?")[0] ?? request.url;
+      if (path === "/api/auth/logout" && request.method === "POST") return;
       const isPublicPath = publicAuthPaths.has(path);
       const sessionUserId = request.session.get("userId");
       const sessionOrganizationId = request.session.get("organizationId");
@@ -393,7 +394,9 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
           const authContext = await resolveAuthContext(db, sessionUserId, sessionOrganizationId);
           request.authContext = authContext;
           request.ownerId = authContext.ownerId;
-          request.session.set("organizationId", authContext.organizationId);
+          if (sessionOrganizationId !== authContext.organizationId) {
+            request.session.set("organizationId", authContext.organizationId);
+          }
         } catch (error) {
           request.session.delete();
           if (config.authMode === "required" && !isPublicPath) throw error;
@@ -472,9 +475,13 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
       return { auth, platformAdmin: config.platformAdminIds.includes(auth.userId) };
     });
 
-    api.post("/auth/logout", async (request) => {
+    api.post("/auth/logout", async (request, reply) => {
+      const origin = request.headers.origin;
+      if (origin && ![config.frontendUrl, ...config.corsOrigins].includes(origin)) {
+        throw new AuthError("Sign out from the Tulivu app.", "invalid_origin", 403);
+      }
       request.session.delete();
-      return { ok: true };
+      return reply.header("Cache-Control", "no-store").send({ ok: true });
     });
 
     api.get("/auth/google", async (request, reply) => {
@@ -563,9 +570,11 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
       reply.redirect(target);
     });
 
-    api.get("/auth/me", async (request) => {
+    api.get("/auth/me", async (request, reply) => {
       if (!request.authContext) throw new AuthError("Sign in to continue.", "unauthorized", 401);
-      return { auth: request.authContext, platformAdmin: config.platformAdminIds.includes(request.authContext.userId) };
+      return reply.header("Cache-Control", "no-store").send({
+        auth: request.authContext, platformAdmin: config.platformAdminIds.includes(request.authContext.userId),
+      });
     });
 
     api.post("/auth/staff", async (request, reply) => {
