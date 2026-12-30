@@ -127,6 +127,13 @@
       "when": 1798635747770,
       "tag": "0017_business_websites",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1798638168011,
+      "tag": "0018_paid_storefront_publications",
+      "breakpoints": true
     }
   ]
 }

@@ -673,3 +673,11 @@ export const businessWebsites = pgTable("business_websites", {
   token: text("token").notNull(),
   verifiedAt: timestamp("verified_at", { withTimezone: true }),
 });
+
+export const paidStorefrontPublications = pgTable("paid_storefront_publications", {
+  reference: text("reference").primaryKey().references(() => workspacePayments.reference, { onDelete: "cascade" }),
+  businessId: text("business_id").notNull().references(() => businesses.id, { onDelete: "cascade" }),
+  revision: integer("revision").notNull(),
+  requestedBy: text("requested_by").notNull(),
+  status: text("status").notNull().default("waiting"),
+});

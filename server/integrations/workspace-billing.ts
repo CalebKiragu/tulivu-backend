@@ -1,3 +1,4 @@
+import { completePaidPublication, publicationDraftExists, publicationInput } from "../services/paid-storefront-publication.js";
 import { basicAccess } from "../services/basic-access.js";
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, gt, ne } from "drizzle-orm";
@@ -5,7 +6,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { AppConfig } from "../config.js";
 import type { Database } from "../db/client.js";
-import { workspacePayments, workspaceSubscriptions } from "../db/schema.js";
+import { workspacePayments, workspaceSubscriptions, paidStorefrontPublications } from "../db/schema.js";
 import { initializeResult, liveSmokeKey, liveSmokeReference, paystackRequest, paystackSecret } from "./paystack.js";
 
 import { localBillingPrice } from "./billing-fx.js";
@@ -32,6 +33,23 @@ export function registerWorkspaceBilling(app: FastifyInstance, db: Database, con
   const secretKey = () => paystackSecret(config.isProduction && config.frontendUrl === "https://tulivu.app");
   const canWrite = (request: FastifyRequest) => [config.frontendUrl, ...config.corsOrigins].includes(request.headers.origin ?? "");
 
+  const callback = (frontendUrl: string, reference: string, publication?: z.infer<typeof publicationInput>) =>
+    new URL(publication ? `/app/businesses/${publication.businessId}/storefront?billing=return&publication=${reference}` : "/app/settings?billing=return", frontendUrl).href;
+
+  app.get("/billing/storefront-publication/:reference", async (request, reply) => {
+    const auth = billingAccess(request);
+    if (!auth) return reply.code(403).send();
+    const reference = z.string().uuid().safeParse((request.params as { reference: string }).reference);
+    if (!reference.success) return reply.code(404).send();
+    const [result] = await db.select({
+      businessId: paidStorefrontPublications.businessId, status: paidStorefrontPublications.status,
+      paymentStatus: workspacePayments.status,
+    }).from(paidStorefrontPublications).innerJoin(workspacePayments, eq(workspacePayments.reference, paidStorefrontPublications.reference))
+      .where(and(eq(workspacePayments.reference, reference.data), eq(workspacePayments.organizationId, auth.organizationId)));
+    if (!result) return reply.code(404).send();
+    return reply.header("Cache-Control", "no-store").send(result);
+  });
+
   const smokeEnabled = (email: string, userId: string) =>
     config.isProduction && config.frontendUrl === "https://tulivu.app" &&
     config.platformAdminIds.includes(userId) &&
@@ -43,19 +61,31 @@ export function registerWorkspaceBilling(app: FastifyInstance, db: Database, con
     if (!auth || !canWrite(request) || !smokeEnabled(auth.user.email, auth.userId)) return reply.code(404).send();
     const secret = liveSmokeKey(true);
     if (!secret) return reply.code(503).send({ error: { message: "Live Paystack is unavailable." } });
+    const parsed = z.object({ publication: publicationInput.optional() }).safeParse(request.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: { message: "Save the storefront draft before starting checkout." } });
+    const { publication } = parsed.data;
+    if (publication && !await publicationDraftExists(db, auth.ownerId, publication)) {
+      return reply.code(409).send({ error: { message: "The draft changed. Reload it before starting checkout." } });
+    }
     const reference = liveSmokeReference;
-    const [payment] = await db.insert(workspacePayments).values({
-      reference, organizationId: auth.organizationId, amountMinor: 300, currency: "KES", status: "initializing",
-    }).onConflictDoNothing().returning();
+    const payment = await db.transaction(async (tx) => {
+      const [created] = await tx.insert(workspacePayments).values({
+        reference, organizationId: auth.organizationId, amountMinor: 300, currency: "KES", status: "initializing",
+      }).onConflictDoNothing().returning();
+      if (created && publication) await tx.insert(paidStorefrontPublications).values({
+        reference, ...publication, requestedBy: auth.userId,
+      });
+      return created;
+    });
     if (!payment) return reply.code(409).send({ error: { message: "The one-time live checkout has already been initialized." } });
     try {
       const data = initializeResult.parse(await paystackRequest(secret, "transaction/initialize", {
         reference, email: auth.user.email, amount: 300, currency: "KES",
-        callback_url: new URL("/app/settings?billing=return", config.frontendUrl!).href,
+        callback_url: callback(config.frontendUrl!, reference, publication),
       }));
       if (data.reference !== reference) throw new Error("Mismatched reference");
       await db.update(workspacePayments).set({ status: "pending" }).where(and(eq(workspacePayments.reference, reference), eq(workspacePayments.status, "initializing")));
-      return reply.header("Cache-Control", "no-store").send({ checkoutUrl: data.authorization_url });
+      return reply.header("Cache-Control", "no-store").send({ checkoutUrl: data.authorization_url, reference });
     } catch {
       await db.update(workspacePayments).set({ status: "initialization_unknown" })
         .where(and(eq(workspacePayments.reference, reference), eq(workspacePayments.status, "initializing")));
@@ -113,13 +143,16 @@ export function registerWorkspaceBilling(app: FastifyInstance, db: Database, con
     reply.header("Cache-Control", "no-store");
     const auth = billingAccess(request);
     if (!auth || !canWrite(request)) return reply.code(403).send({ error: { message: "Open workspace billing to start checkout." } });
-    const parsed = z.object({ reference: z.string().uuid() }).safeParse(request.body);
+    const parsed = z.object({ reference: z.string().uuid(), publication: publicationInput.optional() }).safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: { message: "Get a checkout quote first." } });
-    const { reference } = parsed.data;
+    const { reference, publication } = parsed.data;
     const secret = secretKey();
     const frontendUrl = config.frontendUrl;
     const plan = planCode();
     if (!secret || !frontendUrl || !plan) return reply.code(503).send({ error: { message: "Monthly checkout is unavailable." } });
+    if (publication && !await publicationDraftExists(db, auth.ownerId, publication)) {
+      return reply.code(409).send({ error: { message: "The draft changed. Reload it before starting checkout." } });
+    }
     try {
       const verified = monthlyPlan.parse(await paystackRequest(secret, `plan/${plan}`));
       if (verified.plan_code !== plan || verified.amount !== chargeAmount()) throw new Error("Plan does not match configured offer");
@@ -137,6 +170,9 @@ export function registerWorkspaceBilling(app: FastifyInstance, db: Database, con
         email: auth.user.email.toLowerCase(), amountMinor: payment.amountMinor,
       }).onConflictDoNothing().returning();
       if (!enrollment) return null;
+      if (publication) await tx.insert(paidStorefrontPublications).values({
+        reference, ...publication, requestedBy: auth.userId,
+      });
       await tx.update(workspacePayments).set({ status: "initializing" }).where(eq(workspacePayments.reference, reference));
       return payment;
     });
@@ -146,7 +182,7 @@ export function registerWorkspaceBilling(app: FastifyInstance, db: Database, con
     try {
       const data = initializeResult.parse(await paystackRequest(secret, "transaction/initialize", {
         email: auth.user.email, amount: offer.amountMinor, currency: offer.currency, reference, plan, channels: ["card"],
-        callback_url: new URL("/app/settings?billing=return", frontendUrl).href,
+        callback_url: callback(frontendUrl, reference, publication),
       }));
       if (data.reference !== reference) throw new Error("Mismatched reference");
       checkoutUrl = data.authorization_url;
@@ -157,7 +193,7 @@ export function registerWorkspaceBilling(app: FastifyInstance, db: Database, con
       eq(workspacePayments.reference, reference), eq(workspacePayments.status, "initializing"),
     ));
     if (!checkoutUrl) return reply.code(502).send({ error: { message: "Paystack could not start checkout." } });
-    return { checkoutUrl };
+    return { checkoutUrl, reference };
   });
 
   app.post("/billing/manage", { logLevel: "silent" }, async (request, reply) => {
@@ -182,14 +218,19 @@ export function registerWorkspaceBilling(app: FastifyInstance, db: Database, con
 
 export async function verifyWorkspacePayment(db: Database, secret: string, reference: string) {
   const [payment] = await db.select().from(workspacePayments).where(eq(workspacePayments.reference, reference));
-  if (!payment || payment.status === "paid" || payment.status === "quoted") return 200;
+  if (!payment || payment.status === "quoted") return 200;
   try {
+    if (payment.status === "paid") {
+      await completePaidPublication(db, reference);
+      return 200;
+    }
     const confirmed = transaction.parse(await paystackRequest(secret, `transaction/verify/${reference}`));
     if (confirmed.status !== "success" || confirmed.reference !== reference ||
         confirmed.amount !== payment.amountMinor || confirmed.currency !== payment.currency) return 400;
     await db.update(workspacePayments).set({ status: "paid", paidAt: new Date() }).where(and(
       eq(workspacePayments.reference, reference), ne(workspacePayments.status, "paid"),
     ));
+    await completePaidPublication(db, reference);
     return 200;
   } catch { return 503; }
 }
@@ -239,9 +280,9 @@ export async function syncWorkspaceSubscription(db: Database, secret: string, pa
     const failed = type === "invoice.payment_failed" && remote.status === "active";
     const statusAt = failed && data.period_start && data.period_start > remote.updatedAt ? data.period_start : remote.updatedAt;
     const status = failed ? "payment_failed" : remote.status;
-    if (row.subscriptionCode && statusAt < row.statusAt) return 200;
-    await db.update(workspaceSubscriptions).set({ subscriptionCode: code, status, statusAt })
+    if (!row.subscriptionCode || statusAt >= row.statusAt) await db.update(workspaceSubscriptions).set({ subscriptionCode: code, status, statusAt })
       .where(and(eq(workspaceSubscriptions.organizationId, row.organizationId), eq(workspaceSubscriptions.statusAt, row.statusAt)));
+    await completePaidPublication(db, row.checkoutReference);
     return 200;
   } catch { return 503; }
 }

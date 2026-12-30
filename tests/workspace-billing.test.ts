@@ -11,6 +11,7 @@ it("quotes in local currency, locks checkout to one USD amount, and verifies pay
   vi.stubEnv("PAYSTACK_MONTHLY_PLAN_CODE", "PLN_monthly");
   const { app, close } = await createTestHarness({ authMode: "required", frontendUrl: origin });
   let reference = "";
+  let businessId = "";
   let verifiedAmount = 1;
   let remoteStatus = "active";
   let rateFetches = 0;
@@ -34,6 +35,7 @@ it("quotes in local currency, locks checkout to one USD amount, and verifies pay
       const body = JSON.parse(String(init?.body));
       expect(body).toMatchObject({ amount: 2500, currency: "USD", email: "ke@example.net", plan: "PLN_monthly" });
       expect(body.subaccount).toBeUndefined();
+      expect(body.callback_url).toBe(`${origin}/app/businesses/${businessId}/storefront?billing=return&publication=${body.reference}`);
       reference = body.reference;
       return Response.json({ status: true, data: { reference, authorization_url: "https://checkout.paystack.com/billing" } });
     }
@@ -51,6 +53,18 @@ it("quotes in local currency, locks checkout to one USD amount, and verifies pay
     }
     const owner = await register("KE");
     const other = await register("TZ");
+    const business = await owner.post("/api/businesses", {
+      name: "Checkout Shop", description: "A test shop in Nairobi.", industry: "Retail", country: "Kenya",
+      city: "Nairobi", targetCustomers: "Residents of Nairobi", defaultCurrency: "KES",
+      websiteUrl: "", socialUrls: [], brandProfile: {},
+    });
+    expect(business.statusCode).toBe(201);
+    businessId = business.json().business.id;
+    const storefrontPath = `/api/businesses/${businessId}/storefront`;
+    const draft = { name: "Checkout Shop", introduction: "Saved before payment", phone: "", whatsapp: "", blocks: [] };
+    const saved = await owner.request("PUT", storefrontPath, { revision: 0, draft }, { origin });
+    expect(saved.statusCode).toBe(200);
+    const publication = { businessId, revision: saved.json().revision };
     expect((await owner.get("/api/billing?country=ZM")).json()).toMatchObject({
       offer: { currency: "ZMW", localAmount: 675 }, checkoutAvailable: true,
     });
@@ -62,7 +76,7 @@ it("quotes in local currency, locks checkout to one USD amount, and verifies pay
     expect(quote).toMatchObject({ amountMinor: 2500, currency: "ZMW", chargeCurrency: "USD" });
     expect(rateFetches).toBe(2);
     const redeem = (client: SessionClient, ref: string) =>
-      client.request("POST", "/api/billing/checkout", { reference: ref, amount: 1, currency: "KES" }, { origin });
+      client.request("POST", "/api/billing/checkout", { reference: ref, amount: 1, currency: "KES", publication }, { origin });
     expect((await redeem(other, quote.reference)).statusCode).toBe(409);
     const expiryQuote = (await getQuote()).json();
     const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse(expiryQuote.expiresAt) + 1);
@@ -84,6 +98,10 @@ it("quotes in local currency, locks checkout to one USD amount, and verifies pay
     expect((await webhook(signature)).statusCode).toBe(200);
     expect((await owner.get("/api/billing")).json().payments).toEqual(expect.arrayContaining([expect.objectContaining({ reference, status: "paid" })]));
     expect((await other.get("/api/billing")).json().payments).toEqual([]);
+    const statusPath = `/api/billing/storefront-publication/${reference}`;
+    expect((await owner.get(statusPath)).json()).toMatchObject({ status: "waiting", paymentStatus: "paid" });
+    expect((await other.get(statusPath)).statusCode).toBe(404);
+    expect((await owner.get(storefrontPath)).json().publishedAt).toBeNull();
     const lifecycle = (event: string, data: unknown) => {
       const payload = JSON.stringify({ event, data });
       return app.inject({ method: "POST", url: "/api/payments/paystack/webhook", payload, headers: {
@@ -92,6 +110,10 @@ it("quotes in local currency, locks checkout to one USD amount, and verifies pay
     };
     expect((await lifecycle("subscription.create", { subscription_code: "SUB_example" })).statusCode).toBe(200);
     expect((await owner.get("/api/billing")).json().subscription).toMatchObject({ status: "active" });
+    expect((await owner.get(statusPath)).json()).toMatchObject({ status: "published" });
+    expect((await owner.get(storefrontPath)).json().published).toMatchObject(draft);
+    expect((await webhook(signature)).statusCode).toBe(200);
+    expect((await owner.get(storefrontPath)).json().revision).toBe(publication.revision + 1);
     expect((await lifecycle("invoice.update", { subscription: { subscription_code: "SUB_example" }, paid: true, transaction: { reference: "renewal-1" } })).statusCode).toBe(200);
     expect((await lifecycle("invoice.update", { subscription: { subscription_code: "SUB_example" }, paid: true, transaction: { reference: "renewal-1" } })).statusCode).toBe(200);
     expect((await owner.get("/api/billing")).json().payments.filter((item: { reference: string }) => item.reference === "renewal-1")).toHaveLength(1);
@@ -150,7 +172,11 @@ it("records a KES 3 admin checkout only after the signed Paystack webhook arrive
     const draft = { name: "Test Atelier", introduction: "Crafted locally", phone: "", whatsapp: "", blocks: [] };
     const publish = () => admin.request("PUT", storefront, { revision: 0, draft, publish: true }, { origin });
     expect((await publish()).statusCode).toBe(403);
-    const checkout = await admin.request("POST", "/api/billing/live-smoke", {}, { origin });
+    const saved = await admin.request("PUT", storefront, { revision: 0, draft }, { origin });
+    expect(saved.statusCode).toBe(200);
+    const checkout = await admin.request("POST", "/api/billing/live-smoke", {
+      publication: { businessId: business.json().business.id, revision: saved.json().revision },
+    }, { origin });
     expect(checkout.statusCode, checkout.body).toBe(200);
     expect((await admin.get("/api/billing")).json().payments[0].status).toBe("pending");
 
@@ -163,7 +189,8 @@ it("records a KES 3 admin checkout only after the signed Paystack webhook arrive
     const signature = createHmac("sha512", secret).update(payload).digest("hex");
     expect((await webhook(signature)).statusCode).toBe(200);
     expect((await webhook(signature)).statusCode).toBe(200);
-    expect((await publish()).statusCode).toBe(200);
+    expect((await admin.get(storefront)).json().published).toMatchObject(draft);
+    expect((await admin.get(`/api/billing/storefront-publication/${reference}`)).json().status).toBe("published");
     expect((await admin.get("/api/billing")).json()).toMatchObject({
       liveSmokeAvailable: false, subscription: null, testBasicExpiresAt: expect.any(String),
       payments: [{ reference, amountMinor: 300, currency: "KES", status: "paid" }],
