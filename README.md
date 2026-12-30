@@ -342,7 +342,7 @@ country selector and a saved-profile fallback. The charge always uses the
 configured USD price. The local equivalent is indicative and the payer's
 payment provider sets the final local debit.
 
-- Set `BILLING_USD_MINOR` in the backend GitHub environment as integer USD cents. The initial working price is 3000 ($30/month).
+- Set `BILLING_USD_MINOR` in the backend GitHub environment as integer USD cents. The initial working price is 1000 ($10/month).
 - Set `PAYSTACK_MONTHLY_PLAN_CODE` to the matching monthly USD plan code in that environment.
 - Set `OPEN_EXCHANGE_RATES_APP_ID` and `PAYSTACK_SECRET_KEY` as environment secrets.
 - Use a Tulivu Paystack merchant account approved to accept USD. Set
@@ -355,3 +355,28 @@ A quote must be redeemed within 60 seconds and can initialize only one checkout.
 After checkout opens, Paystack controls the payment session. Tulivu verifies
 the signed webhook and checks the reference, USD amount and currency before
 recording a payment. Ad spend and merchant storefront payments are separate.
+
+
+### Ad management invoicing
+
+The subscription is separate from the management fee and provider ad spend.
+Finalize an invoice for a closed UTC month with
+`POST /api/admin/billing/management-invoices` as a platform billing admin.
+Supply `organizationId`, `month` (YYYY-MM), `complete: true`, and `sources`
+with one monthly actual-spend total per provider account. Each source records
+`provider`, `account`, `usdCents`, `originalAmount`, `originalCurrency`,
+and an `evidence` reference. For non-USD amounts, also retain `fxUsdPerUnit`
+and `fxRateAsOf`. Use one accounting FX policy across the month's sources.
+A reconciled zero-spend month may use an empty source array.
+
+Finalized invoices retain the inputs and schedule version and cannot be
+replaced by a second finalization. Merchants can make a separate Paystack
+payment for the management fee in workspace billing. Ad platforms collect ad
+spend directly. Provider-wide monthly aggregation and scheduled collection
+are currently operational reconciliation steps.
+
+To provision the Basic plan on the dedicated Tulivu Paystack account, load
+`PAYSTACK_SECRET_KEY` into the process environment and run
+`pnpm exec tsx server/cli/create-paystack-basic-plan.ts` for test mode or add
+`--live` for production. The command prints the code to set as
+`PAYSTACK_MONTHLY_PLAN_CODE`. A matching existing Basic plan is reused.

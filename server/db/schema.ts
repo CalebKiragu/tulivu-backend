@@ -653,3 +653,15 @@ export const workspaceSubscriptions = pgTable("workspace_subscriptions", {
   status: text("status").notNull().default("pending"),
   statusAt: timestamp("status_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+export const managementInvoices = pgTable("management_invoices", {
+  reference: text("reference").primaryKey(),
+  organizationId: text("organization_id").notNull().references(() => organizations.id, { onDelete: "restrict" }),
+  month: text("month").notNull(),
+  pricingVersion: text("pricing_version").notNull(),
+  spendCents: numeric("spend_cents", { precision: 16, scale: 0, mode: "number" }).notNull(),
+  feeCents: numeric("fee_cents", { precision: 16, scale: 0, mode: "number" }).notNull(),
+  sources: jsonb("sources").notNull(),
+  finalizedBy: text("finalized_by").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [uniqueIndex("management_invoices_workspace_month_idx").on(table.organizationId, table.month)]);

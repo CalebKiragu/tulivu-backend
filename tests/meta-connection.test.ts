@@ -147,7 +147,9 @@ it("writes real Meta resources in order and always requests paused status", asyn
     } });
     if (url.pathname.endsWith("/me/adaccounts")) return Response.json({ data: [adAccount] });
     if (url.pathname.endsWith("/act_987")) return Response.json(adAccount);
-    if (url.pathname.endsWith("/10001")) return Response.json({ status: "PAUSED" });
+    if (url.pathname.endsWith("/10001")) return Response.json({ status: "PAUSED", special_ad_categories: [] });
+    if (url.pathname.endsWith("/10002")) return Response.json({ campaign_id: "10001", lifetime_budget: "250000", end_time: "2030-01-08T00:00:00Z" });
+    if (url.pathname.endsWith("/10003")) return Response.json({ adset_id: "10002", effective_status: "PAUSED" });
     throw new Error("Unexpected Meta request");
   });
   try {
@@ -166,7 +168,7 @@ it("writes real Meta resources in order and always requests paused status", asyn
     expect(writes[1]?.body).toMatchObject({ campaign_id: "10001", lifetime_budget: 250000, targeting: { geo_locations: { countries: ["KE"] } } });
     expect(writes[2]?.body).toMatchObject({ adset_id: "10002", creative: { creative_id: "987654" } });
     expect(result).toMatchObject({ campaignId: "10001", adSetId: "10002", ads: ["10003"], status: "PAUSED" });
-    const target = { accountId: "act_987", campaignId: "10001", adSetId: "10002", ads: ["10003"] };
+    const target = { budgetMinor: 250000, endTime: Date.parse("2030-01-08T00:00:00Z"), accountId: "act_987", campaignId: "10001", adSetId: "10002", ads: ["10003"] };
     const beforeStart = vi.fn(async () => {
       expect(writes.slice(3).map(({ path }) => path.split("/").at(-1))).toEqual(["10002", "10003"]);
     });

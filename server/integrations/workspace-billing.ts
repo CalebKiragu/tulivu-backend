@@ -11,7 +11,7 @@ import { localBillingPrice } from "./billing-fx.js";
 
 const quoteLifetime = 60_000;
 const countryInput = z.string().regex(/^[A-Z]{2}$/).optional();
-const chargeAmount = () => z.coerce.number().int().min(200).max(100_000_000).safeParse(process.env.BILLING_USD_MINOR || "3000").data;
+const chargeAmount = () => z.coerce.number().int().min(200).max(100_000_000).safeParse(process.env.BILLING_USD_MINOR || "1000").data;
 
 const planCode = () => z.string().regex(/^PLN_[a-z0-9]+$/i).safeParse(process.env.PAYSTACK_MONTHLY_PLAN_CODE).data;
 const subscriptionCode = z.string().regex(/^SUB_[a-z0-9]+$/i);

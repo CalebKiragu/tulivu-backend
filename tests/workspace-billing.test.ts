@@ -107,3 +107,59 @@ it("quotes in local currency, locks checkout to one USD amount, and verifies pay
     await close();
   }
 });
+
+it("records a KES 3 admin checkout only after the signed Paystack webhook arrives", async () => {
+  const origin = "https://tulivu.app";
+  const secret = "sk_live_fixture";
+  const adminEmail = "paystack-smoke@example.net";
+  vi.stubEnv("PAYSTACK_SECRET_KEY", secret);
+  vi.stubEnv("PAYSTACK_SMOKE_EMAIL", adminEmail);
+  vi.stubEnv("PAYSTACK_SMOKE_UNTIL", new Date(Date.now() + 60_000).toISOString());
+  const platformAdminIds: string[] = [];
+  const { app, close } = await createTestHarness({
+    authMode: "required", frontendUrl: origin, isProduction: true, platformAdminIds,
+  });
+  let reference = "";
+  const fetchStub = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = new URL(String(input));
+    if (url.pathname === "/transaction/initialize") {
+      const body = JSON.parse(String(init?.body));
+      expect(body).toMatchObject({ amount: 300, currency: "KES", email: adminEmail });
+      expect(body.plan).toBeUndefined();
+      reference = body.reference;
+      return Response.json({ status: true, data: { reference, authorization_url: "https://checkout.paystack.com/smoke" } });
+    }
+    expect(url.pathname).toBe(`/transaction/verify/${reference}`);
+    return Response.json({ status: true, data: { reference, status: "success", amount: 300, currency: "KES" } });
+  });
+  try {
+    const admin = new SessionClient(app);
+    const register = await admin.post("/api/auth/register", {
+      email: adminEmail, password: "long-enough-password", organizationName: "Smoke test", displayName: "Smoke Tester",
+    });
+    expect(register.statusCode).toBe(201);
+    expect((await admin.request("POST", "/api/billing/live-smoke", {}, { origin })).statusCode).toBe(404);
+    platformAdminIds.push((await admin.get("/api/auth/me")).json().auth.userId);
+    const checkout = await admin.request("POST", "/api/billing/live-smoke", {}, { origin });
+    expect(checkout.statusCode, checkout.body).toBe(200);
+    expect((await admin.get("/api/billing")).json().payments[0].status).toBe("pending");
+
+    const payload = JSON.stringify({ event: "charge.success", data: { reference } });
+    const webhook = (signature: string) => app.inject({
+      method: "POST", url: "/api/payments/paystack/webhook", payload,
+      headers: { "content-type": "application/json", "x-paystack-signature": signature },
+    });
+    expect((await webhook("invalid")).statusCode).toBe(401);
+    const signature = createHmac("sha512", secret).update(payload).digest("hex");
+    expect((await webhook(signature)).statusCode).toBe(200);
+    expect((await webhook(signature)).statusCode).toBe(200);
+    expect((await admin.get("/api/billing")).json()).toMatchObject({
+      liveSmokeAvailable: false, subscription: null,
+      payments: [{ reference, amountMinor: 300, currency: "KES", status: "paid" }],
+    });
+  } finally {
+    fetchStub.mockRestore();
+    vi.unstubAllEnvs();
+    await close();
+  }
+});

@@ -1,3 +1,4 @@
+import { ProviderReviewHold } from "../services/launch-policy.js";
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:crypto";
 import { and, eq, lte } from "drizzle-orm";
 import { z } from "zod";
@@ -295,6 +296,7 @@ export function createMetaConnectionService(db: Database, config: MetaConfig) {
     }),
     changePilotDelivery: (organizationId: string, input: {
       accountId: string; campaignId: string; adSetId: string; ads: string[]; active: boolean;
+      budgetMinor?: number; endTime: number;
       beforeStart: () => Promise<void>;
     }) => request(organizationId, async (token, row) => {
       if (input.accountId !== row.accountId) {
@@ -304,10 +306,29 @@ export function createMetaConnectionService(db: Database, config: MetaConfig) {
       const update = async (id: string, status: "ACTIVE" | "PAUSED") =>
         result.parse(await graph(id, {}, token, { status }));
       if (input.active) {
-        const current = z.object({ status: z.literal("PAUSED") }).safeParse(
-          await graph(input.campaignId, { fields: "status" }, token),
-        );
+        const selected = account.parse(await graph(row.accountId, { fields: "id,name,currency,timezone_name,account_status" }, token));
+        if (selected.account_status !== 1 || selected.currency !== "KES") {
+          throw new MetaConnectionError("Resolve the Meta account restriction before starting delivery.", "meta_account_restricted", 409);
+        }
+        const current = z.object({
+          status: z.literal("PAUSED"), special_ad_categories: z.array(z.string()).length(0),
+        }).safeParse(await graph(input.campaignId, { fields: "status,special_ad_categories" }, token));
         if (!current.success) throw new MetaConnectionError("Confirm the parent campaign is paused in Meta before starting delivery.", "meta_parent_not_paused", 409);
+        const adSet = z.object({
+          campaign_id: z.literal(input.campaignId), lifetime_budget: z.coerce.number().int().positive(),
+          end_time: z.string(),
+        }).safeParse(await graph(input.adSetId, { fields: "campaign_id,lifetime_budget,end_time" }, token));
+        if (!adSet.success || adSet.data.lifetime_budget !== input.budgetMinor ||
+            Date.parse(adSet.data.end_time) !== input.endTime) {
+          throw new MetaConnectionError("Restore the approved Meta lifetime budget and end date before starting delivery.", "meta_budget_changed", 409);
+        }
+        for (const id of input.ads) {
+          const ad = z.object({ adset_id: z.literal(input.adSetId), effective_status: z.string() })
+            .safeParse(await graph(id, { fields: "adset_id,effective_status" }, token));
+          if (!ad.success || ["DISAPPROVED", "WITH_ISSUES"].includes(ad.data.effective_status)) {
+            throw new ProviderReviewHold("Review the flagged ads in Meta Ads Manager and resolve the issues before starting delivery.");
+          }
+        }
         // Children may be changed safely while their parent remains paused.
         for (const id of [input.adSetId, ...input.ads]) await update(id, "ACTIVE");
         await input.beforeStart();
@@ -317,6 +338,13 @@ export function createMetaConnectionService(db: Database, config: MetaConfig) {
       }
       return { status: input.active ? "ACTIVE" : "PAUSED" };
     }),
+    pausePilotCampaign: (organizationId: string, accountId: string, campaignId: string) =>
+      request(organizationId, async (token, row) => {
+        if (accountId !== row.accountId) {
+          throw new MetaConnectionError("Select the account that owns this campaign.", "meta_account_changed", 409);
+        }
+        return z.object({ success: z.literal(true) }).parse(await graph(campaignId, {}, token, { status: "PAUSED" }));
+      }),
     async disconnect(organizationId: string) {
       await db.delete(metaConnections).where(eq(metaConnections.organizationId, organizationId));
     },

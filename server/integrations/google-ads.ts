@@ -1,3 +1,4 @@
+import { ProviderReviewHold } from "../services/launch-policy.js";
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
@@ -191,7 +192,7 @@ export function createGoogleAdsService(db: Database, config: AppConfig) {
       return { campaign: resource, ads, status: "PAUSED" as const };
     },
     async changeDelivery(org: string, input: {
-      campaign: string; ads: string[]; active: boolean; totalBudgetMicros: number;
+      campaign: string; ads: string[]; active: boolean; totalBudgetMicros: number; endDate: string;
       beforeMutation: () => Promise<void>;
     }) {
       const { row, accessToken } = await token(org);
@@ -200,15 +201,35 @@ export function createGoogleAdsService(db: Database, config: AppConfig) {
       }
       const customer = `customers/${row.customerId}`;
       if (input.active) {
+        const eligibility = z.object({ results: z.array(z.object({
+          customer: z.object({ status: z.literal("ENABLED"), currencyCode: z.literal("KES"), manager: z.literal(false).optional() }),
+        })).length(1) }).safeParse(await call(accessToken, `${customer}/googleAds:search`, {
+          query: "SELECT customer.status, customer.currency_code, customer.manager FROM customer",
+        }));
+        if (!eligibility.success) {
+          throw new GoogleAdsError("Resolve the Google Ads account restriction before starting delivery.", 409);
+        }
         const id = input.campaign.split("/").at(-1);
         const confirmed = z.object({ results: z.array(z.object({
-          campaign: z.object({ status: z.literal("PAUSED") }),
+          campaign: z.object({ status: z.literal("PAUSED"), endDateTime: z.literal(`${input.endDate} 23:59:59`) }),
           campaignBudget: z.object({ totalAmountMicros: z.string().regex(/^\d+$/), period: z.literal("CUSTOM_PERIOD") }),
         })).length(1) }).safeParse(await call(accessToken, `${customer}/googleAds:search`, {
-          query: `SELECT campaign.status, campaign_budget.total_amount_micros, campaign_budget.period FROM campaign WHERE campaign.id = ${id}`,
+          query: `SELECT campaign.status, campaign.end_date_time, campaign_budget.total_amount_micros, campaign_budget.period FROM campaign WHERE campaign.id = ${id}`,
         }));
         if (!confirmed.success || Number(confirmed.data.results[0]!.campaignBudget.totalAmountMicros) !== input.totalBudgetMicros) {
-          throw new GoogleAdsError("The campaign is no longer paused with the approved lifetime budget.", 409);
+          throw new GoogleAdsError("The campaign is no longer paused with the approved lifetime budget and end date.", 409);
+        }
+        const reviews = z.object({ results: z.array(z.object({ adGroupAd: z.object({
+          resourceName: z.string(),
+          policySummary: z.object({ approvalStatus: z.string().optional() }).optional(),
+        }) })).default([]) }).safeParse(await call(accessToken, `${customer}/googleAds:search`, {
+          query: `SELECT ad_group_ad.resource_name, ad_group_ad.policy_summary.approval_status FROM ad_group_ad WHERE campaign.id = ${id}`,
+        }));
+        if (!reviews.success || input.ads.some((resourceName) => {
+          const review = reviews.data.results.find(({ adGroupAd }) => adGroupAd.resourceName === resourceName);
+          return !review || review.adGroupAd.policySummary?.approvalStatus === "DISAPPROVED";
+        })) {
+          throw new ProviderReviewHold("Review the flagged ads in Google Ads and resolve the issues before starting delivery.");
         }
       }
       await input.beforeMutation();

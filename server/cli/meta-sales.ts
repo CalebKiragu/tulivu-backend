@@ -19,10 +19,59 @@ const inputSchema = z.object({
   }
 });
 
+async function connectAccount(accountId: string) {
+  const token = process.env.META_ADS_ACCESS_TOKEN?.trim();
+  if (!token) throw new Error("Set META_ADS_ACCESS_TOKEN using the authorized Meta operator credentials.");
+
+  const base = `https://graph.facebook.com/v27.0/act_${accountId}`;
+  const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+  const accountResponse = await fetch(`${base}?fields=currency,account_status,timezone_name`, { headers, signal: AbortSignal.timeout(15_000) });
+  if (!accountResponse.ok) throw new Error(`Meta rejected account validation (HTTP ${accountResponse.status}).`);
+  const metadata = z.object({ currency: z.string(), account_status: z.number(), timezone_name: z.string().optional() }).parse(await accountResponse.json());
+  return { base, headers, metadata };
+}
+
+async function readInsights(base: string, headers: Record<string, string>, query: URLSearchParams) {
+  const rows: unknown[] = [];
+  while (true) {
+    const response = await fetch(`${base}/insights?${query}`, { headers, signal: AbortSignal.timeout(25_000) });
+    if (!response.ok) throw new Error(`Meta insights failed (HTTP ${response.status}).`);
+    const page = z.object({
+      data: z.array(z.unknown()),
+      paging: z.object({
+        next: z.string().optional(),
+        cursors: z.object({ after: z.string().optional() }).optional(),
+      }).optional(),
+    }).parse(await response.json());
+    rows.push(...page.data);
+    if (!page.paging?.next) break;
+    const nextCursor = page.paging.cursors?.after;
+    if (!nextCursor || nextCursor === query.get("after")) throw new Error("Meta returned an invalid pagination cursor.");
+    query.set("after", nextCursor);
+  }
+  return rows;
+}
+
+async function checkAccount(accountId: string) {
+  const { base, headers, metadata } = await connectAccount(accountId);
+  const query = new URLSearchParams({
+    level: "account",
+    date_preset: "last_7d",
+    time_increment: "1",
+    fields: "date_start,date_stop,spend,impressions,reach,inline_link_clicks,actions,action_values",
+  });
+  const rows = await readInsights(base, headers, query);
+  console.log(JSON.stringify({ accountId, ...metadata, datePreset: "last_7d", rows }, null, 2));
+}
+
 async function main() {
   const [filename, mode, output, ...extra] = process.argv.slice(2);
+  if (filename === "--check-account" && mode && !output && !extra.length) {
+    await checkAccount(id.parse(mode.replace(/^act_/, "")));
+    return;
+  }
   if (!filename || extra.length || !(mode === "--preview" && !output || mode === "--create-paused" && output || mode === "--report" && id.safeParse(output).success)) {
-    throw new Error("Usage: pnpm ads:meta-sales pilot.json --preview | --create-paused journal.jsonl | --report campaign-id");
+    throw new Error("Usage: pnpm ads:meta-sales pilot.json --preview | --create-paused journal.jsonl | --report campaign-id; or pnpm ads:meta-sales --check-account account-id");
   }
   const input = inputSchema.parse(JSON.parse(await readFile(filename, "utf8")));
   const account = `act_${input.accountId}`;
@@ -57,14 +106,7 @@ async function main() {
     return;
   }
 
-  const token = process.env.META_ADS_ACCESS_TOKEN?.trim();
-  if (!token) throw new Error("Set META_ADS_ACCESS_TOKEN using the authorized Meta operator credentials.");
-
-  const base = `https://graph.facebook.com/v27.0/${account}`;
-  const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
-  const accountResponse = await fetch(`${base}?fields=currency,account_status`, { headers, signal: AbortSignal.timeout(15_000) });
-  if (!accountResponse.ok) throw new Error(`Meta rejected account validation (HTTP ${accountResponse.status}).`);
-  const metadata = z.object({ currency: z.string(), account_status: z.number() }).parse(await accountResponse.json());
+  const { base, headers, metadata } = await connectAccount(input.accountId);
   if (metadata.currency !== "USD" || metadata.account_status !== 1) {
     throw new Error("The pilot requires an active USD-denominated Meta ad account.");
   }
@@ -77,23 +119,7 @@ async function main() {
       fields: "ad_id,ad_name,spend,impressions,reach,inline_link_clicks,actions,action_values,video_p25_watched_actions",
       date_preset: "maximum",
     });
-    const rows: unknown[] = [];
-    while (true) {
-      const response = await fetch(`${base}/insights?${query}`, { headers, signal: AbortSignal.timeout(25_000) });
-      if (!response.ok) throw new Error(`Meta insights failed (HTTP ${response.status}).`);
-      const page = z.object({
-        data: z.array(z.unknown()),
-        paging: z.object({
-          next: z.string().optional(),
-          cursors: z.object({ after: z.string().optional() }).optional(),
-        }).optional(),
-      }).parse(await response.json());
-      rows.push(...page.data);
-      if (!page.paging?.next) break;
-      const nextCursor = page.paging.cursors?.after;
-      if (!nextCursor || nextCursor === query.get("after")) throw new Error("Meta returned an invalid pagination cursor.");
-      query.set("after", nextCursor);
-    }
+    const rows = await readInsights(base, headers, query);
     console.log(JSON.stringify({ campaignId, currency: "USD", rows }, null, 2));
     return;
   }

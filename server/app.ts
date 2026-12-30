@@ -1,8 +1,11 @@
+import { pauseDelinquentCampaigns } from "./services/billing-delivery.js";
+import { registerManagementInvoices } from "./services/management-invoices.js";
 import { registerWorkspaceBilling } from "./integrations/workspace-billing.js";
 import { registerStorefrontDiscovery, storefrontSearch } from "./services/storefront-discovery.js";
 import { maxMediaBytes, mediaExists, sendMedia, storeMedia } from "./services/storefront-media.js";
 import { createGoogleAdsService, GoogleAdsError } from "./integrations/google-ads.js";
-import { externalOperations } from "./db/schema.js";
+import { launchHold, launchPolicy, ProviderReviewHold } from "./services/launch-policy.js";
+import { externalOperations, workspaceSubscriptions } from "./db/schema.js";
 import { activeSubaccount, registerStorefrontCheckout } from "./integrations/storefront-checkout.js";
 import { paystackRequest, paystackSecret } from "./integrations/paystack.js";
 import { openVerification, sealVerification, verificationDecision, verificationInput, verificationKey } from "./services/merchant-verification.js";
@@ -230,6 +233,19 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
       stop.abort();
       await running;
     });
+  }
+  if ((googleAds || meta) && config.nodeEnv !== "test") {
+    let running: Promise<void> | undefined;
+    const tick = () => {
+      running ??= pauseDelinquentCampaigns(db, googleAds, meta).then((failed) => {
+        if (failed) app.log.warn({ failed }, "Campaign billing pauses waiting for provider confirmation");
+      }).catch(() => app.log.error("Campaign billing pause sweep failed"))
+        .finally(() => { running = undefined; });
+    };
+    const timer = setInterval(tick, 60_000);
+    timer.unref();
+    app.addHook("onReady", async () => { tick(); });
+    app.addHook("onClose", async () => { clearInterval(timer); await running; });
   }
   if (meta && config.nodeEnv !== "test") {
     let refresh: Promise<void> | undefined;
@@ -572,6 +588,7 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
     });
 
     registerWorkspaceBilling(api, db, config);
+    registerManagementInvoices(api, db, config);
 
     api.get("/workspace/journey", async (request, reply) => {
       const auth = request.authContext;
@@ -1685,6 +1702,27 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
       }
     });
 
+    type LaunchDatabase = Pick<Database, "select">;
+    async function verifyLaunch(
+      connection: LaunchDatabase, organizationId: string, ownerId: string,
+      operationId: string, campaign: Awaited<ReturnType<typeof ownedCampaign>>,
+      lockSubscription = false,
+    ) {
+      const subscriptionQuery = connection.select({
+        status: workspaceSubscriptions.status, subscriptionCode: workspaceSubscriptions.subscriptionCode,
+      }).from(workspaceSubscriptions).where(eq(workspaceSubscriptions.organizationId, organizationId));
+      const [subscription] = await (lockSubscription ? subscriptionQuery.for("update") : subscriptionQuery);
+      const operations = await connection.select({
+        id: externalOperations.id, status: externalOperations.status, responseSummaryJson: externalOperations.responseSummaryJson,
+      }).from(externalOperations).where(and(eq(externalOperations.ownerId, ownerId),
+        inArray(externalOperations.operationType, ["create_paused_sales", "create_paused_search"])));
+      const hold = launchHold({
+        subscription, campaign,
+        history: operations.filter((operation) => operation.id !== operationId),
+      });
+      if (hold) throw new ApiError(hold.message, hold.code, 409, { policyVersion: launchPolicy.version });
+    }
+
     api.post("/campaigns/:campaignId/google-delivery", { logLevel: "silent" }, async (request, reply) => {
       const auth = googleOwner(request, true);
       const service = configuredGoogleAds();
@@ -1728,28 +1766,40 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
         }
       }
       if (active) await verifyDeliveryApproval();
-      const [claimed] = await db.update(externalOperations).set({ status: "delivery_updating", updatedAt: new Date() })
-        .where(and(eq(externalOperations.id, operation.id), eq(externalOperations.status, operation.status),
-          eq(externalOperations.updatedAt, operation.updatedAt))).returning({ id: externalOperations.id });
+      const [claimed] = await db.transaction(async (tx) => {
+        if (active) await verifyLaunch(tx, auth.organizationId, auth.ownerId, operation.id, campaign, true);
+        return tx.update(externalOperations).set({ status: "delivery_updating", updatedAt: new Date() })
+          .where(and(eq(externalOperations.id, operation.id), eq(externalOperations.status, operation.status),
+            eq(externalOperations.updatedAt, operation.updatedAt))).returning({ id: externalOperations.id });
+      });
       if (!claimed) throw new ApiError("The Google Ads operation changed. Refresh its status.", "busy", 409);
       try {
         const status = await service.changeDelivery(auth.organizationId, {
           ...assets.data, active, totalBudgetMicros: approved.totalBudgetMicros,
+          endDate: addDays(campaign.endDate, -1),
           beforeMutation: async () => {
-            if (active) await verifyDeliveryApproval();
+            if (active) {
+              await verifyDeliveryApproval();
+              await verifyLaunch(db, auth.organizationId, auth.ownerId, operation.id, campaign);
+            }
             await recordAudit(db, { ownerId: auth.ownerId, campaignId, actorType: "user", actorId: auth.userId,
               eventType: active ? "execution.google_activation_requested" : "execution.google_pause_requested",
-              metadata: { operationId: operation.id } });
+              metadata: { operationId: operation.id, ...(active && { policyVersion: launchPolicy.version }) } });
           },
         });
         await db.update(externalOperations).set({
-          status: "succeeded", responseSummaryJson: { ...assets.data, status, everActivated: active || assets.data.status === "ACTIVE" || operation.responseSummaryJson.everActivated === true }, updatedAt: new Date(),
+          status: "succeeded", responseSummaryJson: { ...operation.responseSummaryJson, status, billingPausePending: false, ...(active && { pilotEndsAt: operation.responseSummaryJson.pilotEndsAt ?? `${campaign.endDate}T00:00:00+03:00` }), everActivated: active || assets.data.status === "ACTIVE" || operation.responseSummaryJson.everActivated === true }, updatedAt: new Date(),
         }).where(eq(externalOperations.id, operation.id));
         return reply.header("Cache-Control", "no-store").send({ status });
-      } catch {
+      } catch (error) {
+        const blocked = active && (error instanceof ApiError || error instanceof ProviderReviewHold);
         await db.update(externalOperations).set({
-          status: "requires_reconciliation", responseSummaryJson: { ...assets.data, status: "UNKNOWN" }, updatedAt: new Date(),
+          status: blocked ? "succeeded" : "requires_reconciliation",
+          responseSummaryJson: { ...operation.responseSummaryJson, status: blocked ? "PAUSED" : "UNKNOWN" },
+          updatedAt: new Date(),
         }).where(eq(externalOperations.id, operation.id));
+        if (error instanceof ProviderReviewHold) throw new ApiError(error.message, error.code, 409);
+        if (blocked) throw error;
         throw new ApiError("Google Ads delivery could not be confirmed. Check the account or retry Pause.", "google_delivery_unknown", 502);
       }
     });
@@ -1872,7 +1922,7 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
         delivery: z.enum(["PAUSED", "ACTIVE", "UNKNOWN"]).optional(),
         resources: z.record(z.string(), reference).and(z.object({ campaigns: reference, adsets: reference })),
       }).safeParse(operation.responseSummaryJson);
-      const expected = z.object({ version: z.number().int(), approvalId: z.string() }).parse(operation.requestSummaryJson);
+      const expected = z.object({ version: z.number().int(), approvalId: z.string(), budgetMinor: z.number().int().positive().optional() }).parse(operation.requestSummaryJson);
       if (!summary.success || (active && (operation.status !== "succeeded" || summary.data.delivery !== "PAUSED"))) {
         throw new ApiError("Reconcile the Meta resource status before starting delivery.", "meta_reconcile_required", 409);
       }
@@ -1894,28 +1944,41 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
       if (operation.status === "delivery_updating" || operation.status === "executing") {
         throw new ApiError("A Meta operation is already in progress.", "busy", 409);
       }
-      const [claimed] = await db.update(externalOperations).set({ status: "delivery_updating", updatedAt: new Date() })
-        .where(and(eq(externalOperations.id, operation.id), eq(externalOperations.status, operation.status),
-          eq(externalOperations.updatedAt, operation.updatedAt))).returning({ id: externalOperations.id });
+      const [claimed] = await db.transaction(async (tx) => {
+        if (active) await verifyLaunch(tx, auth.organizationId, auth.ownerId, operation.id, campaign, true);
+        return tx.update(externalOperations).set({ status: "delivery_updating", updatedAt: new Date() })
+          .where(and(eq(externalOperations.id, operation.id), eq(externalOperations.status, operation.status),
+            eq(externalOperations.updatedAt, operation.updatedAt))).returning({ id: externalOperations.id });
+      });
       if (!claimed) throw new ApiError("The Meta operation changed. Refresh and try again.", "busy", 409);
 
       try {
         await recordAudit(db, { ownerId: auth.ownerId, campaignId, actorType: "user", actorId: auth.userId,
           eventType: active ? "execution.meta_activation_requested" : "execution.meta_pause_requested",
-          metadata: { operationId: operation.id } });
+          metadata: { operationId: operation.id, ...(active && { policyVersion: launchPolicy.version }) } });
         const result = await service.changePilotDelivery(auth.organizationId, {
           accountId: summary.data.accountId, campaignId: summary.data.resources.campaigns,
-          adSetId: summary.data.resources.adsets, ads, active, beforeStart: verifyApproval,
+          adSetId: summary.data.resources.adsets, ads, active, budgetMinor: expected.budgetMinor,
+          endTime: new Date(`${campaign.endDate}T00:00:00+03:00`).getTime(),
+          beforeStart: async () => {
+            await verifyApproval();
+            await verifyLaunch(db, auth.organizationId, auth.ownerId, operation.id, campaign);
+          },
         });
         const delivery = active ? "ACTIVE" : "PAUSED";
         await db.update(externalOperations).set({
-          status: "succeeded", responseSummaryJson: { ...operation.responseSummaryJson, delivery, everActivated: active || summary.data.delivery === "ACTIVE" || operation.responseSummaryJson.everActivated === true }, updatedAt: new Date(),
+          status: "succeeded", responseSummaryJson: { ...operation.responseSummaryJson, delivery, billingPausePending: false, ...(active && { pilotEndsAt: operation.responseSummaryJson.pilotEndsAt ?? `${campaign.endDate}T00:00:00+03:00` }), everActivated: active || summary.data.delivery === "ACTIVE" || operation.responseSummaryJson.everActivated === true }, updatedAt: new Date(),
         }).where(eq(externalOperations.id, operation.id));
         return reply.header("Cache-Control", "no-store").send(result);
-      } catch {
+      } catch (error) {
+        const blocked = active && (error instanceof ApiError || error instanceof ProviderReviewHold);
         await db.update(externalOperations).set({
-          status: "requires_reconciliation", responseSummaryJson: { ...operation.responseSummaryJson, delivery: "UNKNOWN" }, updatedAt: new Date(),
+          status: blocked ? "succeeded" : "requires_reconciliation",
+          responseSummaryJson: { ...operation.responseSummaryJson, delivery: blocked ? "PAUSED" : "UNKNOWN" },
+          updatedAt: new Date(),
         }).where(eq(externalOperations.id, operation.id));
+        if (error instanceof ProviderReviewHold) throw new ApiError(error.message, error.code, 409);
+        if (blocked) throw error;
         throw new ApiError("Meta delivery could not be confirmed. Check Ads Manager or use Pause to stop the parent campaign.", "meta_delivery_unknown", 502);
       }
     });

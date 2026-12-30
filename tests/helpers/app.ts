@@ -13,7 +13,7 @@ export interface TestHarness {
   close: () => Promise<void>;
 }
 
-export async function createTestHarness(overrides: Partial<AppConfig> = {}): Promise<TestHarness> {
+export async function createTestHarness({ isProduction, ...overrides }: Partial<AppConfig> = {}): Promise<TestHarness> {
   const dir = await mkdtemp(path.join(tmpdir(), "tulivu-test-"));
   const config = loadConfig({
     nodeEnv: "test",
@@ -28,7 +28,7 @@ export async function createTestHarness(overrides: Partial<AppConfig> = {}): Pro
     ...overrides,
   });
   const handle = await createDatabase(config);
-  const { app } = await buildApp({ config, db: handle.db });
+  const { app } = await buildApp({ config: { ...config, isProduction: isProduction ?? config.isProduction }, db: handle.db });
 
   return {
     app,

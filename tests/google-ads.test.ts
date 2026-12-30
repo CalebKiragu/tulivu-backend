@@ -94,8 +94,9 @@ it("validates and creates a paused Search campaign before enabling the approved 
     if (url.pathname.endsWith("customers:listAccessibleCustomers")) return Response.json({ resourceNames: ["customers/1112223333"] });
     const payload = JSON.parse(String(options?.body));
     if (url.pathname.endsWith(":search")) {
+      if (payload.query.includes("FROM ad_group_ad WHERE")) return Response.json({ results: [{ adGroupAd: { resourceName: ad, policySummary: { approvalStatus: "APPROVED" } } }] });
       if (payload.query.includes("FROM campaign WHERE")) return Response.json({ results: [{
-        campaign: { status: "PAUSED" }, campaignBudget: { period: "CUSTOM_PERIOD", totalAmountMicros: approvedMicros },
+        campaign: { status: "PAUSED", endDateTime: "2030-01-07 23:59:59" }, campaignBudget: { period: "CUSTOM_PERIOD", totalAmountMicros: approvedMicros },
       }] });
       if (payload.query.includes("geo_target_constant")) return Response.json({ results: [{ geoTargetConstant: { id: "2404" } }] });
       return Response.json({ results: [{ customer: { id: "1112223333", currencyCode: "KES", status: "ENABLED", timeZone: "Africa/Nairobi" } }] });
@@ -126,7 +127,7 @@ it("validates and creates a paused Search campaign before enabling the approved 
       { campaignOperation: { create: expect.objectContaining({ status: "PAUSED" }) } },
     ]));
     approvedMicros = "250000001";
-    const delivery = { campaign: resourceName, ads: [ad], totalBudgetMicros: 250000000,
+    const delivery = { campaign: resourceName, ads: [ad], totalBudgetMicros: 250000000, endDate: "2030-01-07",
       active: true, beforeMutation: vi.fn(async () => {}) };
     await expect(google.changeDelivery("org", delivery)).rejects.toThrow("approved lifetime budget");
     expect(writes).toHaveLength(2);
