@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { Database } from "../db/client.js";
 import { externalOperations, organizations, workspaceSubscriptions } from "../db/schema.js";
 import type { createGoogleAdsService } from "../integrations/google-ads.js";
+import { basicAccess } from "./basic-access.js";
 import type { createMetaConnectionService } from "../integrations/meta-connection.js";
 
 const providerId = z.string().regex(/^\d{5,32}$/);
@@ -34,6 +35,7 @@ export async function pauseDelinquentCampaigns(
 
   let failed = 0;
   for (const { operation, organizationId } of operations) {
+    if (operation.responseSummaryJson.billingPausePending !== true && await basicAccess(db, organizationId)) continue;
     const provider = operation.provider;
     if ((provider === "meta" && !meta) || (provider === "google" && !google)) continue;
     const [claimed] = await db.update(externalOperations).set({

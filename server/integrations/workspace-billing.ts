@@ -1,3 +1,4 @@
+import { basicAccess } from "../services/basic-access.js";
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, gt, ne } from "drizzle-orm";
 import type { FastifyInstance, FastifyRequest } from "fastify";
@@ -79,7 +80,9 @@ export function registerWorkspaceBilling(app: FastifyInstance, db: Database, con
       status: workspaceSubscriptions.status,
       providerCode: workspaceSubscriptions.subscriptionCode,
     }).from(workspaceSubscriptions).where(eq(workspaceSubscriptions.organizationId, auth.organizationId));
+    const access = await basicAccess(db, auth.organizationId);
     return {
+      testBasicExpiresAt: access?.kind === "test" ? access.expiresAt.toISOString() : null,
       liveSmokeAvailable: smokeEnabled(auth.user.email, auth.userId) && !payments.some((payment) => payment.reference === liveSmokeReference),
       offer, checkoutAvailable: Boolean(offer && secretKey() && config.frontendUrl && planCode() && !subscription), payments,
       subscription: subscription ? { amountMinor: subscription.amountMinor, status: subscription.status, canManage: Boolean(subscription.providerCode) } : null,

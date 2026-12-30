@@ -5,7 +5,8 @@ import { registerStorefrontDiscovery, storefrontSearch } from "./services/storef
 import { maxMediaBytes, mediaExists, sendMedia, storeMedia } from "./services/storefront-media.js";
 import { createGoogleAdsService, GoogleAdsError } from "./integrations/google-ads.js";
 import { launchHold, launchPolicy, ProviderReviewHold } from "./services/launch-policy.js";
-import { externalOperations, workspaceSubscriptions } from "./db/schema.js";
+import { basicAccess } from "./services/basic-access.js";
+import { organizations, externalOperations } from "./db/schema.js";
 import { activeSubaccount, registerStorefrontCheckout } from "./integrations/storefront-checkout.js";
 import { paystackRequest, paystackSecret } from "./integrations/paystack.js";
 import { openVerification, sealVerification, verificationDecision, verificationInput, verificationKey } from "./services/merchant-verification.js";
@@ -771,9 +772,16 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
       });
     });
 
+    async function requireStorefrontAccess(organizationId: string, publish?: boolean) {
+      if (publish && config.isProduction && !await basicAccess(db, organizationId)) {
+        throw new ApiError("Activate Basic to publish your storefront.", "subscription_required", 403);
+      }
+    }
+
     api.put("/businesses/:businessId/storefront", { bodyLimit: 96_000 }, async (request, reply) => {
       const { auth, business } = await storefrontBusiness(request, true);
       const { revision, draft, publish } = parse(saveStorefront, request.body);
+      await requireStorefrontAccess(auth.organizationId, publish);
       const media = new Set(storefrontMedia(draft));
       if (media.size > 40 || !(await Promise.all([...media].map((id) => mediaExists(config.assetsDir, business.id, id)))).every(Boolean)) {
         throw new ApiError("Some media no longer belongs to this storefront.", "invalid_media", 400);
@@ -860,6 +868,7 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
     api.post("/businesses/:businessId/storefront/publication", async (request, reply) => {
       const { auth, business } = await storefrontBusiness(request, true);
       const { revision, publish } = parse(changePublication, request.body);
+      await requireStorefrontAccess(auth.organizationId, publish);
       const row = await db.transaction(async (tx) => {
         const [updated] = await tx.update(storefronts).set({
           published: publish ? sql`${storefronts.draft}` : null,
@@ -1708,16 +1717,20 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
       operationId: string, campaign: Awaited<ReturnType<typeof ownedCampaign>>,
       lockSubscription = false,
     ) {
-      const subscriptionQuery = connection.select({
-        status: workspaceSubscriptions.status, subscriptionCode: workspaceSubscriptions.subscriptionCode,
-      }).from(workspaceSubscriptions).where(eq(workspaceSubscriptions.organizationId, organizationId));
-      const [subscription] = await (lockSubscription ? subscriptionQuery.for("update") : subscriptionQuery);
+      if (lockSubscription) {
+        await connection.select({ id: organizations.id }).from(organizations)
+          .where(eq(organizations.id, organizationId)).for("update");
+      }
+      const access = await basicAccess(connection, organizationId, lockSubscription);
+      if (access?.kind === "test" && Date.parse(`${campaign.endDate}T00:00:00+03:00`) > access.expiresAt.getTime()) {
+        throw new ApiError("Choose a campaign end date within your Basic test access window.", "campaign_ends_after_basic", 409);
+      }
       const operations = await connection.select({
         id: externalOperations.id, status: externalOperations.status, responseSummaryJson: externalOperations.responseSummaryJson,
       }).from(externalOperations).where(and(eq(externalOperations.ownerId, ownerId),
         inArray(externalOperations.operationType, ["create_paused_sales", "create_paused_search"])));
       const hold = launchHold({
-        subscription, campaign,
+        hasBasicAccess: Boolean(access), campaign,
         history: operations.filter((operation) => operation.id !== operationId),
       });
       if (hold) throw new ApiError(hold.message, hold.code, 409, { policyVersion: launchPolicy.version });

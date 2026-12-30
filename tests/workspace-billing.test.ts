@@ -140,6 +140,16 @@ it("records a KES 3 admin checkout only after the signed Paystack webhook arrive
     expect(register.statusCode).toBe(201);
     expect((await admin.request("POST", "/api/billing/live-smoke", {}, { origin })).statusCode).toBe(404);
     platformAdminIds.push((await admin.get("/api/auth/me")).json().auth.userId);
+    const business = await admin.post("/api/businesses", {
+      name: "Test Atelier", description: "A small shop in Nairobi.", industry: "Retail",
+      country: "Kenya", city: "Nairobi", targetCustomers: "Residents of Nairobi", defaultCurrency: "KES",
+      websiteUrl: "", socialUrls: [], brandProfile: {},
+    });
+    expect(business.statusCode, business.body).toBe(201);
+    const storefront = `/api/businesses/${business.json().business.id}/storefront`;
+    const draft = { name: "Test Atelier", introduction: "Crafted locally", phone: "", whatsapp: "", blocks: [] };
+    const publish = () => admin.request("PUT", storefront, { revision: 0, draft, publish: true }, { origin });
+    expect((await publish()).statusCode).toBe(403);
     const checkout = await admin.request("POST", "/api/billing/live-smoke", {}, { origin });
     expect(checkout.statusCode, checkout.body).toBe(200);
     expect((await admin.get("/api/billing")).json().payments[0].status).toBe("pending");
@@ -153,8 +163,9 @@ it("records a KES 3 admin checkout only after the signed Paystack webhook arrive
     const signature = createHmac("sha512", secret).update(payload).digest("hex");
     expect((await webhook(signature)).statusCode).toBe(200);
     expect((await webhook(signature)).statusCode).toBe(200);
+    expect((await publish()).statusCode).toBe(200);
     expect((await admin.get("/api/billing")).json()).toMatchObject({
-      liveSmokeAvailable: false, subscription: null,
+      liveSmokeAvailable: false, subscription: null, testBasicExpiresAt: expect.any(String),
       payments: [{ reference, amountMinor: 300, currency: "KES", status: "paid" }],
     });
   } finally {

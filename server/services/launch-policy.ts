@@ -14,11 +14,12 @@ type LaunchHistory = {
 };
 
 export function launchHold(input: {
+  hasBasicAccess?: boolean;
   subscription?: { status: string; subscriptionCode: string | null };
   history: LaunchHistory[];
   campaign: { budgetCurrency: string; budgetAmount: string; startDate: string; endDate: string };
 }) {
-  if (input.subscription?.status !== "active" || !input.subscription.subscriptionCode) {
+  if (!(input.hasBasicAccess ?? (input.subscription?.status === "active" && Boolean(input.subscription.subscriptionCode)))) {
     return { code: "subscription_required", message: "Restore an active Tulivu subscription before starting ads. You can still pause campaigns." };
   }
   if (input.history.some(({ status, responseSummaryJson }) =>
