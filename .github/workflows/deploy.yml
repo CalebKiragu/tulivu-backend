@@ -57,6 +57,10 @@ jobs:
           DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
           MERCHANT_VERIFICATION_KEY: ${{ secrets.MERCHANT_VERIFICATION_KEY }}
           PAYSTACK_SECRET_KEY: ${{ secrets.PAYSTACK_SECRET_KEY }}
+          OPEN_EXCHANGE_RATES_APP_ID: ${{ secrets.OPEN_EXCHANGE_RATES_APP_ID }}
+          PAYSTACK_ALLOW_LIVE: ${{ vars.PAYSTACK_ALLOW_LIVE }}
+          BILLING_USD_MINOR: ${{ vars.BILLING_USD_MINOR }}
+          PAYSTACK_MONTHLY_PLAN_CODE: ${{ vars.PAYSTACK_MONTHLY_PLAN_CODE }}
           META_APP_ID: ${{ vars.META_APP_ID }}
           META_APP_SECRET: ${{ secrets.META_APP_SECRET }}
           META_LOGIN_CONFIGURATION_ID: ${{ vars.META_LOGIN_CONFIGURATION_ID }}
@@ -93,6 +97,23 @@ jobs:
             printf 'MERCHANT_VERIFICATION_KEY=%s\n' "$MERCHANT_VERIFICATION_KEY" |
               ssh "${ssh_opts[@]}" "$DEPLOY_USER@$DEPLOY_HOST" \
                 'umask 077; target=/home/ubuntu/tulivu-rds/prod/api-verification.env; temp=$(mktemp "${target}.XXXXXX"); trap "rm -f -- \"$temp\"" EXIT; cat > "$temp"; mv -- "$temp" "$target"'
+          fi
+          if [[ -n "$PAYSTACK_SECRET_KEY$OPEN_EXCHANGE_RATES_APP_ID$BILLING_USD_MINOR$PAYSTACK_MONTHLY_PLAN_CODE" ]]; then
+            [[ "$PAYSTACK_ALLOW_LIVE" =~ ^(true|false)?$ ]]
+            paystack_key_pattern='^sk_test_[[:alnum:]]+$'
+            if [[ "$DEPLOY_ENV" == prod && "$PAYSTACK_ALLOW_LIVE" == true ]]; then
+              paystack_key_pattern='^sk_(test|live)_[[:alnum:]]+$'
+            fi
+            [[ -z "$PAYSTACK_SECRET_KEY" || "$PAYSTACK_SECRET_KEY" =~ $paystack_key_pattern ]]
+            [[ "$OPEN_EXCHANGE_RATES_APP_ID" =~ ^[[:alnum:]]*$ && "$BILLING_USD_MINOR" =~ ^[0-9]{0,9}$ ]]
+            [[ -z "$PAYSTACK_MONTHLY_PLAN_CODE" || "$PAYSTACK_MONTHLY_PLAN_CODE" =~ ^PLN_[[:alnum:]]+$ ]]
+            {
+              printf 'PAYSTACK_MONTHLY_PLAN_CODE=%s\n' "$PAYSTACK_MONTHLY_PLAN_CODE"
+              if [[ -n "$PAYSTACK_SECRET_KEY" ]]; then printf 'PAYSTACK_SECRET_KEY=%s\n' "$PAYSTACK_SECRET_KEY"; fi
+              printf 'OPEN_EXCHANGE_RATES_APP_ID=%s\nPAYSTACK_ALLOW_LIVE=%s\nBILLING_USD_MINOR=%s\n' \
+                "$OPEN_EXCHANGE_RATES_APP_ID" "${PAYSTACK_ALLOW_LIVE:-false}" "$BILLING_USD_MINOR"
+            } | ssh "${ssh_opts[@]}" "$DEPLOY_USER@$DEPLOY_HOST" \
+              'umask 077; target=/home/ubuntu/tulivu-rds/'"$DEPLOY_ENV"'/api-billing.env; temp=$(mktemp "${target}.XXXXXX"); trap "rm -f -- \"$temp\"" EXIT; cat > "$temp"; mv -- "$temp" "$target"'
           fi
           if [[ "$DEPLOY_ENV" == dev && -n "$META_APP_ID" && -n "$META_APP_SECRET" && -n "$META_LOGIN_CONFIGURATION_ID" && -n "$META_TOKEN_ENCRYPTION_KEY" ]]; then
             [[ "$META_APP_ID" =~ ^[0-9]+$ && "$META_LOGIN_CONFIGURATION_ID" =~ ^[0-9]+$ ]]

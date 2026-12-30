@@ -3,8 +3,7 @@ import { z } from "zod";
 
 const paystackResponse = z.object({ status: z.literal(true), data: z.unknown() });
 
-export function paystackSecret(isProduction: boolean) {
-  const secret = process.env.PAYSTACK_SECRET_KEY;
+export function paystackSecret(isProduction: boolean, secret = process.env.PAYSTACK_SECRET_KEY) {
   // Staging only accepts a test-mode key even when NODE_ENV is production.
   const live = isProduction && process.env.PAYSTACK_ALLOW_LIVE === "true";
   return secret && (secret.startsWith("sk_test_") || (live && secret.startsWith("sk_live_"))) ? secret : null;

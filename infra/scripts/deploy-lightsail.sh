@@ -23,6 +23,9 @@ fi
 if [[ "$environment" == prod && -s "$root/prod/api-verification.env" ]]; then
   runtime_env+=(--env-file "$root/prod/api-verification.env")
 fi
+if [[ -s "$root/$environment/api-billing.env" ]]; then
+  runtime_env+=(--env-file "$root/$environment/api-billing.env")
+fi
 ca="$root/global-bundle.pem"
 assets="/home/ubuntu/tulivu-assets/$environment"
 image="tulivu-api:github-$revision"

@@ -1,3 +1,4 @@
+import { syncWorkspaceSubscription, verifyWorkspacePayment } from "./workspace-billing.js";
 import { and, eq, isNotNull, ne, or } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
@@ -86,16 +87,18 @@ export function registerStorefrontCheckout(app: FastifyInstance, db: Database, c
     scope.post("/api/payments/paystack/webhook", { logLevel: "silent", bodyLimit: 256_000 }, async (request, reply) => {
       const secret = paystackSecret(config.isProduction && config.frontendUrl === "https://tulivu.app");
       if (!secret) return reply.code(503).send();
-      if (!Buffer.isBuffer(request.body) || !verifySignature(secret, request.body, request.headers["x-paystack-signature"])) {
+      const bytes = request.body;
+      if (!Buffer.isBuffer(bytes) || !verifySignature(secret, bytes, request.headers["x-paystack-signature"])) {
         return reply.code(401).send();
       }
       let payload: unknown;
-      try { payload = JSON.parse(request.body.toString("utf8")); } catch { return reply.code(400).send(); }
+      try { payload = JSON.parse(bytes.toString("utf8")); } catch { return reply.code(400).send(); }
       const event = paymentEvent.safeParse(payload);
-      if (!event.success) return reply.code(200).send();
+      if (!event.success) return reply.code(await syncWorkspaceSubscription(db, secret, payload)).send();
       const { reference } = event.data.data;
       const [payment] = await db.select().from(storefrontPayments).where(eq(storefrontPayments.reference, reference));
-      if (!payment || payment.status === "paid") return reply.code(200).send();
+      if (!payment) return reply.code(await verifyWorkspacePayment(db, secret, reference)).send();
+      if (payment.status === "paid") return reply.code(200).send();
       try {
         const verified = transaction.parse(await paystackRequest(secret, `transaction/verify/${reference}`));
         if (verified.status !== "success" || verified.reference !== reference ||

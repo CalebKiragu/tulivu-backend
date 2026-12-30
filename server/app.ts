@@ -1,3 +1,4 @@
+import { registerWorkspaceBilling } from "./integrations/workspace-billing.js";
 import { registerStorefrontDiscovery, storefrontSearch } from "./services/storefront-discovery.js";
 import { maxMediaBytes, mediaExists, sendMedia, storeMedia } from "./services/storefront-media.js";
 import { createGoogleAdsService, GoogleAdsError } from "./integrations/google-ads.js";
@@ -568,6 +569,25 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
         ? new URL(returnTo, context.config.frontendUrl).href
         : returnTo;
       reply.redirect(target);
+    });
+
+    registerWorkspaceBilling(api, db, config);
+
+    api.get("/workspace/journey", async (request, reply) => {
+      const auth = request.authContext;
+      if (!auth) throw new AuthError("Sign in to continue.", "unauthorized", 401);
+      const [business] = await db.select({ id: businesses.id, publishedAt: storefronts.publishedAt })
+        .from(businesses).leftJoin(storefronts, eq(storefronts.businessId, businesses.id))
+        .where(eq(businesses.ownerId, auth.ownerId))
+        .orderBy(sql`${storefronts.publishedAt} desc nulls last`, businesses.id).limit(1);
+      const [launched] = business ? await db.select({ id: externalOperations.id }).from(externalOperations)
+        .where(and(eq(externalOperations.ownerId, auth.ownerId),
+          sql`(${externalOperations.responseSummaryJson}->>'everActivated' = 'true'
+            or (${externalOperations.status} = 'succeeded' and
+              (${externalOperations.responseSummaryJson}->>'delivery' = 'ACTIVE'
+               or ${externalOperations.responseSummaryJson}->>'status' = 'ACTIVE')))`)).limit(1) : [];
+      const stage = !business ? 0 : launched ? 3 : business.publishedAt ? 2 : 1;
+      return reply.header("Cache-Control", "no-store").send({ stage, businessId: business?.id ?? null });
     });
 
     api.get("/auth/me", async (request, reply) => {
@@ -1723,7 +1743,7 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
           },
         });
         await db.update(externalOperations).set({
-          status: "succeeded", responseSummaryJson: { ...assets.data, status }, updatedAt: new Date(),
+          status: "succeeded", responseSummaryJson: { ...assets.data, status, everActivated: active || assets.data.status === "ACTIVE" || operation.responseSummaryJson.everActivated === true }, updatedAt: new Date(),
         }).where(eq(externalOperations.id, operation.id));
         return reply.header("Cache-Control", "no-store").send({ status });
       } catch {
@@ -1889,7 +1909,7 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
         });
         const delivery = active ? "ACTIVE" : "PAUSED";
         await db.update(externalOperations).set({
-          status: "succeeded", responseSummaryJson: { ...operation.responseSummaryJson, delivery }, updatedAt: new Date(),
+          status: "succeeded", responseSummaryJson: { ...operation.responseSummaryJson, delivery, everActivated: active || summary.data.delivery === "ACTIVE" || operation.responseSummaryJson.everActivated === true }, updatedAt: new Date(),
         }).where(eq(externalOperations.id, operation.id));
         return reply.header("Cache-Control", "no-store").send(result);
       } catch {

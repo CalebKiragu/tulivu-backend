@@ -630,3 +630,26 @@ export const googleAdsConnections = pgTable("google_ads_connections", {
   customerId: text("customer_id"),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+export const workspacePayments = pgTable("workspace_payments", {
+  reference: text("reference").primaryKey(),
+  organizationId: text("organization_id").notNull().references(() => organizations.id, { onDelete: "restrict" }),
+  amountMinor: integer("amount_minor").notNull(),
+  currency: text("currency").notNull(),
+  status: text("status").notNull(),
+  quote: jsonb("quote").$type<{ country: string; currency: string; localAmount: number; rate: number; rateAsOf: string }>(),
+  quoteExpiresAt: timestamp("quote_expires_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  paidAt: timestamp("paid_at", { withTimezone: true }),
+}, (table) => [index("workspace_payments_organization_idx").on(table.organizationId, table.createdAt)]);
+
+export const workspaceSubscriptions = pgTable("workspace_subscriptions", {
+  organizationId: text("organization_id").primaryKey().references(() => organizations.id, { onDelete: "restrict" }),
+  checkoutReference: text("checkout_reference").notNull().unique().references(() => workspacePayments.reference, { onDelete: "restrict" }),
+  email: text("email").notNull().unique(),
+  planCode: text("plan_code").notNull(),
+  subscriptionCode: text("subscription_code").unique(),
+  amountMinor: integer("amount_minor").notNull(),
+  status: text("status").notNull().default("pending"),
+  statusAt: timestamp("status_at", { withTimezone: true }).notNull().defaultNow(),
+});

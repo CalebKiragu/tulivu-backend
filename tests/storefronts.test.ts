@@ -17,12 +17,15 @@ it("isolates drafts, publishes a snapshot and rejects stale writes", async () =>
     }
     const owner = await merchant("storefront-owner@example.net");
     const other = await merchant("storefront-other@example.net");
+    expect((await owner.get("/api/workspace/journey")).json()).toEqual({ stage: 0, businessId: null });
+    expect((await app.inject("/api/workspace/journey")).statusCode).toBe(401);
     const business = await owner.post("/api/businesses", {
       name: "Test Atelier", description: "A small shop in Nairobi.", industry: "Retail",
       country: "Kenya", city: "Nairobi", targetCustomers: "Residents of Nairobi", defaultCurrency: "KES",
       websiteUrl: "", socialUrls: [], brandProfile: {},
     });
     expect(business.statusCode, business.body).toBe(201);
+    expect((await owner.get("/api/workspace/journey")).json()).toEqual({ stage: 1, businessId: business.json().business.id });
     const path = `/api/businesses/${business.json().business.id}/storefront`;
     const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aXw0AAAAASUVORK5CYII=", "base64");
     const upload = (client: SessionClient) => client.request("POST", `${path}/media`, png, { origin, "content-type": "image/png" });
@@ -51,6 +54,8 @@ it("isolates drafts, publishes a snapshot and rejects stale writes", async () =>
     expect((await app.inject(url)).statusCode).toBe(404);
     expect((await app.inject(`${url}/media/${id}`)).statusCode).toBe(404);
     expect((await publish(1)).statusCode).toBe(200);
+    expect((await owner.get("/api/workspace/journey")).json()).toEqual({ stage: 2, businessId: business.json().business.id });
+    expect((await other.get("/api/workspace/journey")).json()).toEqual({ stage: 0, businessId: null });
     const partial = await app.inject({ url: `${url}/media/${id}`, headers: { range: "bytes=0-7" } });
     expect(partial.statusCode).toBe(206);
     expect(partial.rawPayload.equals(png.subarray(0, 8))).toBe(true);

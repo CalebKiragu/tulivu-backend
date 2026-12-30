@@ -256,11 +256,9 @@ its private key and certificate at the paths in
 main config. Validate the configuration before reloading, then check TLS and
 the storefront-only API routes before setting the web repo
 `STOREFRONT_DEV_DOMAIN` Actions variable to `dev.tulivu.app` and redeploying.
-For production, the **Production storefront TLS** workflow uses the
-production Route 53 validation role to renew the `*.tulivu.app` certificate
-and reload the production-only Caddy rules. Set `STOREFRONT_PROD_DOMAIN`
-to `tulivu.app` in the web repository after wildcard DNS and HTTPS work.
-Online payments are independent of storefront publication.
+Production needs a separate `*.tulivu.app` certificate and equivalent
+production-only ingress rule. Online payments are independent of storefront
+publication.
 
 ### Staging merchant verification and Paystack
 
@@ -335,3 +333,25 @@ client accounts. Manager-account access is outside this pilot. To allow active
 delivery, also set `GOOGLE_ADS_ENABLE_DELIVERY=true`. Activation requires an
 approved Google-only campaign and checks the provider-side total budget.
 The owner or admin can pause the campaign independently of the activation flag.
+
+### Workspace billing with Paystack
+
+Workspace owners and admins can open **Settings → Workspace billing**. The
+dashboard estimates the local price using the detected device country, with a
+country selector and a saved-profile fallback. The charge always uses the
+configured USD price. The local equivalent is indicative and the payer's
+payment provider sets the final local debit.
+
+- Set `BILLING_USD_MINOR` in the backend GitHub environment as integer USD cents. The initial working price is 3000 ($30/month).
+- Set `PAYSTACK_MONTHLY_PLAN_CODE` to the matching monthly USD plan code in that environment.
+- Set `OPEN_EXCHANGE_RATES_APP_ID` and `PAYSTACK_SECRET_KEY` as environment secrets.
+- Use a Tulivu Paystack merchant account approved to accept USD. Set
+  `PAYSTACK_ALLOW_LIVE=true` in production when ready for live charges.
+- Set the Paystack webhook to
+  `https://api.tulivu.app/api/payments/paystack/webhook` in production or
+  `https://dev-api.tulivu.app/api/payments/paystack/webhook` in staging.
+
+A quote must be redeemed within 60 seconds and can initialize only one checkout.
+After checkout opens, Paystack controls the payment session. Tulivu verifies
+the signed webhook and checks the reference, USD amount and currency before
+recording a payment. Ad spend and merchant storefront payments are separate.
