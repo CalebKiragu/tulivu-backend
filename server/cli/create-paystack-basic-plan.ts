@@ -1,5 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { paystackRequest } from "../integrations/paystack.js";
+import { initializeResult, paystackRequest } from "../integrations/paystack.js";
 
 const key = process.env.PAYSTACK_SECRET_KEY;
 if (!key || !/^sk_(test|live)_[a-z0-9]+$/i.test(key)) {
@@ -21,4 +22,15 @@ if (!matching && existing.length === 100) throw new Error("Check the plan catalo
 const selected = matching?.data ?? plan.parse(await paystackRequest(key, "plan", {
   name: "Tulivu Basic", amount: 1000, currency: "USD", interval: "monthly",
 }));
-console.log(selected.plan_code);
+const verified = plan.parse(await paystackRequest(key, `plan/${selected.plan_code}`));
+if (verified.plan_code !== selected.plan_code) throw new Error("Paystack returned a different Basic plan.");
+if (process.argv.includes("--check-checkout")) {
+  const email = z.string().email().parse(process.env.PAYSTACK_CHECKOUT_EMAIL);
+  const reference = randomUUID();
+  const checkout = initializeResult.parse(await paystackRequest(key, "transaction/initialize", {
+    email, reference, plan: verified.plan_code, currency: verified.currency,
+    amount: verified.amount, channels: ["card"], callback_url: "https://tulivu.app/app/settings?billing=return",
+  }).catch((cause) => { throw new Error("Paystack rejected initialization of the live USD Basic checkout.", { cause }); }));
+  if (checkout.reference !== reference) throw new Error("Paystack returned a different checkout reference.");
+}
+console.log(verified.plan_code);

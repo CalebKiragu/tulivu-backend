@@ -108,6 +108,17 @@ jobs:
               paystack_key_pattern='^sk_(test|live)_[[:alnum:]]+$'
             fi
             [[ -z "$PAYSTACK_SECRET_KEY" || "$PAYSTACK_SECRET_KEY" =~ $paystack_key_pattern ]]
+            if [[ "$DEPLOY_ENV" == prod && "$PAYSTACK_ALLOW_LIVE" == true ]]; then
+              [[ "$PAYSTACK_SECRET_KEY" =~ ^sk_live_[[:alnum:]]+$ ]]
+              if [[ -z "$PAYSTACK_MONTHLY_PLAN_CODE" ]]; then
+                [[ -z "$BILLING_USD_MINOR" || "$BILLING_USD_MINOR" == 1000 ]]
+                PAYSTACK_MONTHLY_PLAN_CODE="$(PAYSTACK_CHECKOUT_EMAIL="$PAYSTACK_SMOKE_EMAIL" \
+                  docker run --rm -e PAYSTACK_SECRET_KEY -e PAYSTACK_CHECKOUT_EMAIL \
+                  "tulivu-api:github-$GITHUB_SHA" node --import tsx server/cli/create-paystack-basic-plan.ts --live --check-checkout)"
+                [[ "$PAYSTACK_MONTHLY_PLAN_CODE" =~ ^PLN_[[:alnum:]]+$ ]]
+                printf 'Verified Paystack Basic plan and initialized a USD card checkout without charging: %s\n' "$PAYSTACK_MONTHLY_PLAN_CODE"
+              fi
+            fi
             [[ "$OPEN_EXCHANGE_RATES_APP_ID" =~ ^[[:alnum:]]*$ && "$BILLING_USD_MINOR" =~ ^[0-9]{0,9}$ ]]
             [[ -z "$PAYSTACK_MONTHLY_PLAN_CODE" || "$PAYSTACK_MONTHLY_PLAN_CODE" =~ ^PLN_[[:alnum:]]+$ ]]
             {
