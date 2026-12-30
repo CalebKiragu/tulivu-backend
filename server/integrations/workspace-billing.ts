@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { AppConfig } from "../config.js";
 import type { Database } from "../db/client.js";
 import { workspacePayments, workspaceSubscriptions } from "../db/schema.js";
-import { initializeResult, paystackRequest, paystackSecret } from "./paystack.js";
+import { initializeResult, liveSmokeKey, liveSmokeReference, paystackRequest, paystackSecret } from "./paystack.js";
 
 import { localBillingPrice } from "./billing-fx.js";
 
@@ -31,6 +31,37 @@ export function registerWorkspaceBilling(app: FastifyInstance, db: Database, con
   const secretKey = () => paystackSecret(config.isProduction && config.frontendUrl === "https://tulivu.app");
   const canWrite = (request: FastifyRequest) => [config.frontendUrl, ...config.corsOrigins].includes(request.headers.origin ?? "");
 
+  const smokeEnabled = (email: string, userId: string) =>
+    config.isProduction && config.frontendUrl === "https://tulivu.app" &&
+    config.platformAdminIds.includes(userId) &&
+    email.toLowerCase() === process.env.PAYSTACK_SMOKE_EMAIL?.toLowerCase() &&
+    Date.parse(process.env.PAYSTACK_SMOKE_UNTIL ?? "") > Date.now();
+
+  app.post("/billing/live-smoke", { logLevel: "silent", config: { rateLimit: { max: 3, timeWindow: "1 minute" } } }, async (request, reply) => {
+    const auth = billingAccess(request);
+    if (!auth || !canWrite(request) || !smokeEnabled(auth.user.email, auth.userId)) return reply.code(404).send();
+    const secret = liveSmokeKey(true);
+    if (!secret) return reply.code(503).send({ error: { message: "Live Paystack is unavailable." } });
+    const reference = liveSmokeReference;
+    const [payment] = await db.insert(workspacePayments).values({
+      reference, organizationId: auth.organizationId, amountMinor: 300, currency: "KES", status: "initializing",
+    }).onConflictDoNothing().returning();
+    if (!payment) return reply.code(409).send({ error: { message: "The one-time live checkout has already been initialized." } });
+    try {
+      const data = initializeResult.parse(await paystackRequest(secret, "transaction/initialize", {
+        reference, email: auth.user.email, amount: 300, currency: "KES",
+        callback_url: new URL("/app/settings?billing=return", config.frontendUrl!).href,
+      }));
+      if (data.reference !== reference) throw new Error("Mismatched reference");
+      await db.update(workspacePayments).set({ status: "pending" }).where(and(eq(workspacePayments.reference, reference), eq(workspacePayments.status, "initializing")));
+      return reply.header("Cache-Control", "no-store").send({ checkoutUrl: data.authorization_url });
+    } catch {
+      await db.update(workspacePayments).set({ status: "initialization_unknown" })
+        .where(and(eq(workspacePayments.reference, reference), eq(workspacePayments.status, "initializing")));
+      return reply.code(502).send({ error: { message: "Paystack did not confirm checkout initialization." } });
+    }
+  });
+
   app.get("/billing", async (request, reply) => {
     reply.header("Cache-Control", "no-store");
     const auth = billingAccess(request);
@@ -49,6 +80,7 @@ export function registerWorkspaceBilling(app: FastifyInstance, db: Database, con
       providerCode: workspaceSubscriptions.subscriptionCode,
     }).from(workspaceSubscriptions).where(eq(workspaceSubscriptions.organizationId, auth.organizationId));
     return {
+      liveSmokeAvailable: smokeEnabled(auth.user.email, auth.userId) && !payments.some((payment) => payment.reference === liveSmokeReference),
       offer, checkoutAvailable: Boolean(offer && secretKey() && config.frontendUrl && planCode() && !subscription), payments,
       subscription: subscription ? { amountMinor: subscription.amountMinor, status: subscription.status, canManage: Boolean(subscription.providerCode) } : null,
     };

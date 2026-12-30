@@ -56,8 +56,11 @@ jobs:
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
           MERCHANT_VERIFICATION_KEY: ${{ secrets.MERCHANT_VERIFICATION_KEY }}
+          PAYSTACK_WEBHOOK_SECRET: ${{ secrets.PAYSTACK_WEBHOOK_SECRET }}
           PAYSTACK_SECRET_KEY: ${{ secrets.PAYSTACK_SECRET_KEY }}
           OPEN_EXCHANGE_RATES_APP_ID: ${{ secrets.OPEN_EXCHANGE_RATES_APP_ID }}
+          PAYSTACK_SMOKE_EMAIL: ${{ vars.PAYSTACK_SMOKE_EMAIL }}
+          PAYSTACK_SMOKE_UNTIL: ${{ vars.PAYSTACK_SMOKE_UNTIL }}
           PAYSTACK_ALLOW_LIVE: ${{ vars.PAYSTACK_ALLOW_LIVE }}
           BILLING_USD_MINOR: ${{ vars.BILLING_USD_MINOR }}
           PAYSTACK_MONTHLY_PLAN_CODE: ${{ vars.PAYSTACK_MONTHLY_PLAN_CODE }}
@@ -101,13 +104,17 @@ jobs:
           if [[ -n "$PAYSTACK_SECRET_KEY$OPEN_EXCHANGE_RATES_APP_ID$BILLING_USD_MINOR$PAYSTACK_MONTHLY_PLAN_CODE" ]]; then
             [[ "$PAYSTACK_ALLOW_LIVE" =~ ^(true|false)?$ ]]
             paystack_key_pattern='^sk_test_[[:alnum:]]+$'
-            if [[ "$DEPLOY_ENV" == prod && "$PAYSTACK_ALLOW_LIVE" == true ]]; then
+            if [[ "$DEPLOY_ENV" == prod && ( "$PAYSTACK_ALLOW_LIVE" == true || -n "$PAYSTACK_SMOKE_EMAIL" ) ]]; then
               paystack_key_pattern='^sk_(test|live)_[[:alnum:]]+$'
             fi
             [[ -z "$PAYSTACK_SECRET_KEY" || "$PAYSTACK_SECRET_KEY" =~ $paystack_key_pattern ]]
             [[ "$OPEN_EXCHANGE_RATES_APP_ID" =~ ^[[:alnum:]]*$ && "$BILLING_USD_MINOR" =~ ^[0-9]{0,9}$ ]]
             [[ -z "$PAYSTACK_MONTHLY_PLAN_CODE" || "$PAYSTACK_MONTHLY_PLAN_CODE" =~ ^PLN_[[:alnum:]]+$ ]]
             {
+              [[ "$PAYSTACK_SMOKE_EMAIL" =~ ^[[:alnum:]@._+-]*$ && "$PAYSTACK_SMOKE_UNTIL" =~ ^[0-9TZ:+-]*$ ]]
+              [[ -z "$PAYSTACK_WEBHOOK_SECRET" || "$PAYSTACK_WEBHOOK_SECRET" =~ ^whsec_[[:alnum:]_=-]+$ ]]
+              printf 'PAYSTACK_WEBHOOK_SECRET=%s\n' "$PAYSTACK_WEBHOOK_SECRET"
+              printf 'PAYSTACK_SMOKE_EMAIL=%s\nPAYSTACK_SMOKE_UNTIL=%s\n' "$PAYSTACK_SMOKE_EMAIL" "$PAYSTACK_SMOKE_UNTIL"
               printf 'PAYSTACK_MONTHLY_PLAN_CODE=%s\n' "$PAYSTACK_MONTHLY_PLAN_CODE"
               if [[ -n "$PAYSTACK_SECRET_KEY" ]]; then printf 'PAYSTACK_SECRET_KEY=%s\n' "$PAYSTACK_SECRET_KEY"; fi
               printf 'OPEN_EXCHANGE_RATES_APP_ID=%s\nPAYSTACK_ALLOW_LIVE=%s\nBILLING_USD_MINOR=%s\n' \

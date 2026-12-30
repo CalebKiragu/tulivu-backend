@@ -6,7 +6,7 @@ import type { AppConfig } from "../config.js";
 import type { Database } from "../db/client.js";
 import { merchantVerifications, storefrontPayments, storefronts } from "../db/schema.js";
 import { storefrontContent } from "../services/storefronts.js";
-import { initializeResult, paystackRequest, paystackSecret, verifySignature } from "./paystack.js";
+import { initializeResult, liveSmokeKey, liveSmokeReference, paystackRequest, paystackSecret, verifyPaystackWebhook } from "./paystack.js";
 
 const checkout = z.object({
   email: z.string().email().max(254),
@@ -85,15 +85,18 @@ export function registerStorefrontCheckout(app: FastifyInstance, db: Database, c
     scope.removeContentTypeParser("application/json");
     scope.addContentTypeParser("application/json", { parseAs: "buffer" }, (_request, body, done) => done(null, body));
     scope.post("/api/payments/paystack/webhook", { logLevel: "silent", bodyLimit: 256_000 }, async (request, reply) => {
-      const secret = paystackSecret(config.isProduction && config.frontendUrl === "https://tulivu.app");
-      if (!secret) return reply.code(503).send();
+      const production = config.isProduction && config.frontendUrl === "https://tulivu.app";
       const bytes = request.body;
-      if (!Buffer.isBuffer(bytes) || !verifySignature(secret, bytes, request.headers["x-paystack-signature"])) {
-        return reply.code(401).send();
-      }
+      if (!Buffer.isBuffer(bytes)) return reply.code(401).send();
       let payload: unknown;
       try { payload = JSON.parse(bytes.toString("utf8")); } catch { return reply.code(400).send(); }
       const event = paymentEvent.safeParse(payload);
+      const secret = event.success && event.data.data.reference === liveSmokeReference
+        ? liveSmokeKey(production) : paystackSecret(production);
+      if (!secret) return reply.code(503).send();
+      if (!verifyPaystackWebhook(secret, bytes, request.headers["paystack-signature"], request.headers["x-paystack-signature"])) {
+        return reply.code(401).send();
+      }
       if (!event.success) return reply.code(await syncWorkspaceSubscription(db, secret, payload)).send();
       const { reference } = event.data.data;
       const [payment] = await db.select().from(storefrontPayments).where(eq(storefrontPayments.reference, reference));
