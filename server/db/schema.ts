@@ -665,3 +665,11 @@ export const managementInvoices = pgTable("management_invoices", {
   finalizedBy: text("finalized_by").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [uniqueIndex("management_invoices_workspace_month_idx").on(table.organizationId, table.month)]);
+
+export const businessWebsites = pgTable("business_websites", {
+  businessId: text("business_id").primaryKey().references(() => businesses.id, { onDelete: "cascade" }),
+  hostname: text("hostname").notNull(),
+  url: text("url").notNull(),
+  token: text("token").notNull(),
+  verifiedAt: timestamp("verified_at", { withTimezone: true }),
+});

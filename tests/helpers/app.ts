@@ -4,12 +4,13 @@ import path from "node:path";
 import type { FastifyInstance, InjectOptions } from "fastify";
 import { buildApp } from "../../server/app.js";
 import { loadConfig, type AppConfig } from "../../server/config.js";
-import { createDatabase } from "../../server/db/client.js";
+import { createDatabase, type Database } from "../../server/db/client.js";
 
 type InjectResponse = Awaited<ReturnType<FastifyInstance["inject"]>>;
 
 export interface TestHarness {
   app: FastifyInstance;
+  db: Database;
   close: () => Promise<void>;
 }
 
@@ -32,6 +33,7 @@ export async function createTestHarness({ isProduction, ...overrides }: Partial<
 
   return {
     app,
+    db: handle.db,
     close: async () => {
       await app.close();
       await handle.close();

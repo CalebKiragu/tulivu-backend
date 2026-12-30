@@ -205,6 +205,32 @@ export function createMetaConnectionService(db: Database, config: MetaConfig) {
     fields: "id,name,currency,timezone_name,account_status", limit: "100",
   }, token, account);
 
+  async function verifyCreativeDestination(token: string, creativeId: string, destination: string) {
+    const link = z.string().url();
+    const action = z.object({ value: z.object({ link: link.optional() }).optional() });
+    const creative = z.object({
+      asset_feed_spec: z.unknown().optional(),
+      object_story_spec: z.object({
+        link_data: z.object({
+          link,
+          child_attachments: z.array(z.unknown()).max(0).optional(),
+          call_to_action: action.optional(),
+        }).optional(),
+        video_data: z.object({ call_to_action: z.object({ value: z.object({ link }) }) }).optional(),
+      }),
+    }).safeParse(await graph(creativeId, { fields: "object_story_spec,asset_feed_spec" }, token));
+    const story = creative.data?.object_story_spec;
+    const links = [
+      story?.link_data?.link,
+      story?.link_data?.call_to_action?.value?.link,
+      story?.video_data?.call_to_action.value.link,
+    ].filter((url): url is string => Boolean(url));
+    if (!story || creative.data?.asset_feed_spec || !links.length ||
+        links.some((url) => new URL(url).href !== new URL(destination).href)) {
+      throw new ProviderReviewHold("Use a Meta image or video creative with a direct link to the approved campaign URL.");
+    }
+  }
+
   return {
     authorizationUrl(state: string) {
       const params = new URLSearchParams({
@@ -257,7 +283,7 @@ export function createMetaConnectionService(db: Database, config: MetaConfig) {
       return { account: metaAccount, rows };
     }),
     createPausedSalesCampaign: (organizationId: string, input: {
-      name: string; budgetMinor: number; start: Date; end: Date; pixelId: string; creativeIds: string[];
+      name: string; budgetMinor: number; start: Date; end: Date; pixelId: string; creativeIds: string[]; destination: string;
       create: (edge: string, callback: () => Promise<string>) => Promise<string>;
     }) => request(organizationId, async (token, row) => {
       if (!row.accountId || !/^act_\d+$/.test(row.accountId)) {
@@ -272,6 +298,7 @@ export function createMetaConnectionService(db: Database, config: MetaConfig) {
       if (selected.currency !== "KES" || selected.account_status !== 1) {
         throw new MetaConnectionError("Select an active KES Meta ad account.", "meta_account_currency", 409);
       }
+      for (const creativeId of input.creativeIds) await verifyCreativeDestination(token, creativeId, input.destination);
       const create = (edge: string, payload: Record<string, unknown>, label = edge) => input.create(label, async () =>
         z.object({ id: z.string().regex(/^\d+$/) }).parse(await graph(`${row.accountId}/${edge}`, {}, token, payload)).id,
       );
@@ -296,7 +323,7 @@ export function createMetaConnectionService(db: Database, config: MetaConfig) {
     }),
     changePilotDelivery: (organizationId: string, input: {
       accountId: string; campaignId: string; adSetId: string; ads: string[]; active: boolean;
-      budgetMinor?: number; endTime: number;
+      budgetMinor?: number; endTime: number; destination?: string;
       beforeStart: () => Promise<void>;
     }) => request(organizationId, async (token, row) => {
       if (input.accountId !== row.accountId) {
@@ -323,11 +350,13 @@ export function createMetaConnectionService(db: Database, config: MetaConfig) {
           throw new MetaConnectionError("Restore the approved Meta lifetime budget and end date before starting delivery.", "meta_budget_changed", 409);
         }
         for (const id of input.ads) {
-          const ad = z.object({ adset_id: z.literal(input.adSetId), effective_status: z.string() })
-            .safeParse(await graph(id, { fields: "adset_id,effective_status" }, token));
+          const ad = z.object({ adset_id: z.literal(input.adSetId), effective_status: z.string(), creative: z.object({ id: z.string().regex(/^\d+$/) }) })
+            .safeParse(await graph(id, { fields: "adset_id,effective_status,creative{id}" }, token));
           if (!ad.success || ["DISAPPROVED", "WITH_ISSUES"].includes(ad.data.effective_status)) {
             throw new ProviderReviewHold("Review the flagged ads in Meta Ads Manager and resolve the issues before starting delivery.");
           }
+          if (!input.destination) throw new ProviderReviewHold("Set the approved campaign URL before enabling delivery.");
+          await verifyCreativeDestination(token, ad.data.creative.id, input.destination);
         }
         // Children may be changed safely while their parent remains paused.
         for (const id of [input.adSetId, ...input.ads]) await update(id, "ACTIVE");

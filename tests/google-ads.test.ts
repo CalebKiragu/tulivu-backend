@@ -94,7 +94,7 @@ it("validates and creates a paused Search campaign before enabling the approved 
     if (url.pathname.endsWith("customers:listAccessibleCustomers")) return Response.json({ resourceNames: ["customers/1112223333"] });
     const payload = JSON.parse(String(options?.body));
     if (url.pathname.endsWith(":search")) {
-      if (payload.query.includes("FROM ad_group_ad WHERE")) return Response.json({ results: [{ adGroupAd: { resourceName: ad, policySummary: { approvalStatus: "APPROVED" } } }] });
+      if (payload.query.includes("FROM ad_group_ad WHERE")) return Response.json({ results: [{ adGroupAd: { resourceName: ad, ad: { finalUrls: ["https://example.net/shop"] }, policySummary: { approvalStatus: "APPROVED" } } }] });
       if (payload.query.includes("FROM campaign WHERE")) return Response.json({ results: [{
         campaign: { status: "PAUSED", endDateTime: "2030-01-07 23:59:59" }, campaignBudget: { period: "CUSTOM_PERIOD", totalAmountMicros: approvedMicros },
       }] });
@@ -127,11 +127,13 @@ it("validates and creates a paused Search campaign before enabling the approved 
       { campaignOperation: { create: expect.objectContaining({ status: "PAUSED" }) } },
     ]));
     approvedMicros = "250000001";
-    const delivery = { campaign: resourceName, ads: [ad], totalBudgetMicros: 250000000, endDate: "2030-01-07",
+    const delivery = { campaign: resourceName, ads: [ad], totalBudgetMicros: 250000000, endDate: "2030-01-07", destination: "https://example.net/shop",
       active: true, beforeMutation: vi.fn(async () => {}) };
     await expect(google.changeDelivery("org", delivery)).rejects.toThrow("approved lifetime budget");
     expect(writes).toHaveLength(2);
     approvedMicros = "250000000";
+    await expect(google.changeDelivery("org", { ...delivery, destination: "https://example.net/other" })).rejects.toThrow("approved final URL");
+    expect(writes).toHaveLength(2);
     expect(await google.changeDelivery("org", delivery)).toBe("ACTIVE");
     expect(await google.changeDelivery("org", { ...delivery, active: false })).toBe("PAUSED");
     expect(writes[3]).toMatchObject({ mutateOperations: [{ campaignOperation: { update: { status: "PAUSED" } } }] });

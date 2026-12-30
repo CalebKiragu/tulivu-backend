@@ -149,7 +149,8 @@ it("writes real Meta resources in order and always requests paused status", asyn
     if (url.pathname.endsWith("/act_987")) return Response.json(adAccount);
     if (url.pathname.endsWith("/10001")) return Response.json({ status: "PAUSED", special_ad_categories: [] });
     if (url.pathname.endsWith("/10002")) return Response.json({ campaign_id: "10001", lifetime_budget: "250000", end_time: "2030-01-08T00:00:00Z" });
-    if (url.pathname.endsWith("/10003")) return Response.json({ adset_id: "10002", effective_status: "PAUSED" });
+    if (url.pathname.endsWith("/10003")) return Response.json({ adset_id: "10002", effective_status: "PAUSED", creative: { id: "987654" } });
+    if (url.pathname.endsWith("/987654")) return Response.json({ object_story_spec: { link_data: { link: "https://example.net/products" } } });
     throw new Error("Unexpected Meta request");
   });
   try {
@@ -160,7 +161,7 @@ it("writes real Meta resources in order and always requests paused status", asyn
     const recorded: string[] = [];
     const result = await api.createPausedSalesCampaign(organizationId, {
       name: "Pilot sales", budgetMinor: 250000, start: new Date("2030-01-01T00:00:00Z"),
-      end: new Date("2030-01-08T00:00:00Z"), pixelId: "123456", creativeIds: ["987654"],
+      end: new Date("2030-01-08T00:00:00Z"), pixelId: "123456", creativeIds: ["987654"], destination: "https://example.net/products",
       create: (edge, callback) => { recorded.push(edge); return callback(); },
     });
     expect(recorded).toEqual(["campaigns", "adsets", "ad-1"]);
@@ -168,10 +169,14 @@ it("writes real Meta resources in order and always requests paused status", asyn
     expect(writes[1]?.body).toMatchObject({ campaign_id: "10001", lifetime_budget: 250000, targeting: { geo_locations: { countries: ["KE"] } } });
     expect(writes[2]?.body).toMatchObject({ adset_id: "10002", creative: { creative_id: "987654" } });
     expect(result).toMatchObject({ campaignId: "10001", adSetId: "10002", ads: ["10003"], status: "PAUSED" });
-    const target = { budgetMinor: 250000, endTime: Date.parse("2030-01-08T00:00:00Z"), accountId: "act_987", campaignId: "10001", adSetId: "10002", ads: ["10003"] };
+    const target = { destination: "https://example.net/products", budgetMinor: 250000, endTime: Date.parse("2030-01-08T00:00:00Z"), accountId: "act_987", campaignId: "10001", adSetId: "10002", ads: ["10003"] };
     const beforeStart = vi.fn(async () => {
       expect(writes.slice(3).map(({ path }) => path.split("/").at(-1))).toEqual(["10002", "10003"]);
     });
+    await expect(api.changePilotDelivery(organizationId, {
+      ...target, destination: "https://example.net/other", active: true, beforeStart,
+    })).rejects.toThrow("approved campaign URL");
+    expect(writes).toHaveLength(3);
     await api.changePilotDelivery(organizationId, { ...target, active: true, beforeStart });
     expect(beforeStart).toHaveBeenCalledOnce();
     expect(writes.at(-1)).toMatchObject({ path: "/v27.0/10001", body: { status: "ACTIVE" } });

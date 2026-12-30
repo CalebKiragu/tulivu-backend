@@ -192,7 +192,7 @@ export function createGoogleAdsService(db: Database, config: AppConfig) {
       return { campaign: resource, ads, status: "PAUSED" as const };
     },
     async changeDelivery(org: string, input: {
-      campaign: string; ads: string[]; active: boolean; totalBudgetMicros: number; endDate: string;
+      campaign: string; ads: string[]; active: boolean; totalBudgetMicros: number; endDate: string; destination?: string;
       beforeMutation: () => Promise<void>;
     }) {
       const { row, accessToken } = await token(org);
@@ -221,9 +221,10 @@ export function createGoogleAdsService(db: Database, config: AppConfig) {
         }
         const reviews = z.object({ results: z.array(z.object({ adGroupAd: z.object({
           resourceName: z.string(),
+          ad: z.object({ finalUrls: z.array(z.string().url()), finalMobileUrls: z.array(z.string().url()).optional() }),
           policySummary: z.object({ approvalStatus: z.string().optional() }).optional(),
         }) })).default([]) }).safeParse(await call(accessToken, `${customer}/googleAds:search`, {
-          query: `SELECT ad_group_ad.resource_name, ad_group_ad.policy_summary.approval_status FROM ad_group_ad WHERE campaign.id = ${id}`,
+          query: `SELECT ad_group_ad.resource_name, ad_group_ad.ad.final_urls, ad_group_ad.ad.final_mobile_urls, ad_group_ad.policy_summary.approval_status FROM ad_group_ad WHERE campaign.id = ${id}`,
         }));
         if (!reviews.success || input.ads.some((resourceName) => {
           const review = reviews.data.results.find(({ adGroupAd }) => adGroupAd.resourceName === resourceName);
@@ -231,6 +232,14 @@ export function createGoogleAdsService(db: Database, config: AppConfig) {
         })) {
           throw new ProviderReviewHold("Review the flagged ads in Google Ads and resolve the issues before starting delivery.");
         }
+        const approvedUrl = input.destination ? new URL(input.destination).href : null;
+        if (!approvedUrl || input.ads.some((resourceName) => {
+          const ad = reviews.data.results.find(({ adGroupAd }) => adGroupAd.resourceName === resourceName)!.adGroupAd.ad;
+          return !ad.finalUrls.length || [...ad.finalUrls, ...(ad.finalMobileUrls ?? [])].some((url) => new URL(url).href !== approvedUrl);
+        })) {
+          throw new ProviderReviewHold("Restore the approved final URL on all Google ads before starting delivery.");
+        }
+
       }
       await input.beforeMutation();
       const mutateOperations = [

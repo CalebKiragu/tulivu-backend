@@ -1,3 +1,4 @@
+import { campaignWebsite, hasWebsiteProof, isBusinessDestination, readBusinessWebsite, tulivuHostname, websiteRecord } from "./services/business-websites.js";
 import { pauseDelinquentCampaigns } from "./services/billing-delivery.js";
 import { registerManagementInvoices } from "./services/management-invoices.js";
 import { registerWorkspaceBilling } from "./integrations/workspace-billing.js";
@@ -6,7 +7,7 @@ import { maxMediaBytes, mediaExists, sendMedia, storeMedia } from "./services/st
 import { createGoogleAdsService, GoogleAdsError } from "./integrations/google-ads.js";
 import { launchHold, launchPolicy, ProviderReviewHold } from "./services/launch-policy.js";
 import { basicAccess } from "./services/basic-access.js";
-import { organizations, externalOperations } from "./db/schema.js";
+import { organizations, externalOperations, businessWebsites } from "./db/schema.js";
 import { activeSubaccount, registerStorefrontCheckout } from "./integrations/storefront-checkout.js";
 import { paystackRequest, paystackSecret } from "./integrations/paystack.js";
 import { openVerification, sealVerification, verificationDecision, verificationInput, verificationKey } from "./services/merchant-verification.js";
@@ -730,6 +731,74 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
       const business = await getBusiness(db, businessId, auth.ownerId);
       if (!business) throw new ApiError("Business not found for this workspace.", "not_found", 404);
       return { auth, business };
+    }
+
+    function websiteDetails(website: Awaited<ReturnType<typeof readBusinessWebsite>>) {
+      return website ? {
+        url: website.url, hostname: website.hostname, verifiedAt: website.verifiedAt,
+        record: websiteRecord(website.hostname, website.token),
+      } : null;
+    }
+
+    api.get("/businesses/:businessId/website", async (request, reply) => {
+      const { business } = await storefrontBusiness(request);
+      return reply.header("Cache-Control", "private, no-store").send({
+        website: websiteDetails(await readBusinessWebsite(db, business.id)),
+      });
+    });
+
+    api.put("/businesses/:businessId/website", async (request, reply) => {
+      const { business } = await storefrontBusiness(request, true);
+      const input = parse(z.object({ url: z.string().trim().max(2048) }), request.body);
+      const url = campaignWebsite(input.url);
+      if (!url || tulivuHostname(url.hostname)) {
+        throw new ApiError("Enter your external website’s HTTPS address.", "invalid_website", 400);
+      }
+      const [website] = await db.insert(businessWebsites).values({
+        businessId: business.id, hostname: url.hostname, url: url.href, token: randomUUID(),
+      }).onConflictDoUpdate({
+        target: businessWebsites.businessId,
+        set: {
+          hostname: url.hostname, url: url.href,
+          token: sql`case when ${businessWebsites.hostname} = ${url.hostname} then ${businessWebsites.token} else ${randomUUID()} end`,
+          verifiedAt: sql`case when ${businessWebsites.hostname} = ${url.hostname} then ${businessWebsites.verifiedAt} else null end`,
+        },
+      }).returning();
+      return reply.header("Cache-Control", "private, no-store").send({ website: websiteDetails(website) });
+    });
+
+    api.post("/businesses/:businessId/website/verify", {
+      config: { rateLimit: { max: 8, timeWindow: "1 minute" } },
+    }, async (request, reply) => {
+      const { business } = await storefrontBusiness(request, true);
+      const website = await readBusinessWebsite(db, business.id);
+      if (!website) throw new ApiError("Connect a website first.", "website_required", 409);
+      let matches: boolean;
+      try {
+        matches = await hasWebsiteProof(website.hostname, website.token);
+      } catch {
+        throw new ApiError("DNS could not be checked. Try again shortly.", "dns_unavailable", 503);
+      }
+      if (!matches) throw new ApiError("The TXT record was not found. Check the name and value, then retry after DNS updates.", "website_proof_missing", 409);
+      const [verified] = await db.update(businessWebsites).set({ verifiedAt: new Date() }).where(and(
+        eq(businessWebsites.businessId, business.id), eq(businessWebsites.token, website.token),
+      )).returning();
+      if (!verified) throw new ApiError("The website changed. Reload its verification details.", "website_changed", 409);
+      return reply.header("Cache-Control", "private, no-store").send({ website: websiteDetails(verified) });
+    });
+
+    api.delete("/businesses/:businessId/website", async (request, reply) => {
+      const { business } = await storefrontBusiness(request, true);
+      await db.delete(businessWebsites).where(eq(businessWebsites.businessId, business.id));
+      return reply.code(204).send();
+    });
+
+    async function requireCampaignDestination(
+      campaign: Awaited<ReturnType<typeof ownedCampaign>>, connection: Pick<Database, "select"> = db,
+    ) {
+      if (!await isBusinessDestination(connection, campaign.businessId, campaign.briefJson.destinationUrl, config.frontendUrl)) {
+        throw new ApiError("Verify this website in Businesses or use the business’s published Tulivu storefront.", "website_verification_required", 409);
+      }
     }
 
     api.addContentTypeParser(["image/jpeg", "image/png", "image/webp", "video/mp4", "video/webm"], { parseAs: "buffer", bodyLimit: maxMediaBytes },
@@ -1653,6 +1722,7 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
         descriptions: z.array(z.string().trim().min(1).max(90)).length(2), reviewed: z.literal(true),
       }), request.body);
       const campaign = await ownedCampaign(db, campaignId, auth.ownerId);
+      await requireCampaignDestination(campaign);
       const brief = campaign.briefJson;
       const start = Date.parse(`${campaign.startDate}T00:00:00+03:00`);
       const end = Date.parse(`${campaign.endDate}T00:00:00+03:00`);
@@ -1721,6 +1791,7 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
         await connection.select({ id: organizations.id }).from(organizations)
           .where(eq(organizations.id, organizationId)).for("update");
       }
+      await requireCampaignDestination(campaign, connection);
       const access = await basicAccess(connection, organizationId, lockSubscription);
       if (access?.kind === "test" && Date.parse(`${campaign.endDate}T00:00:00+03:00`) > access.expiresAt.getTime()) {
         throw new ApiError("Choose a campaign end date within your Basic test access window.", "campaign_ends_after_basic", 409);
@@ -1788,7 +1859,7 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
       if (!claimed) throw new ApiError("The Google Ads operation changed. Refresh its status.", "busy", 409);
       try {
         const status = await service.changeDelivery(auth.organizationId, {
-          ...assets.data, active, totalBudgetMicros: approved.totalBudgetMicros,
+          ...assets.data, active, totalBudgetMicros: approved.totalBudgetMicros, destination: campaign.briefJson.destinationUrl,
           endDate: addDays(campaign.endDate, -1),
           beforeMutation: async () => {
             if (active) {
@@ -1844,6 +1915,7 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
         reviewedAssets: z.literal(true),
       }), request.body);
       const campaign = await ownedCampaign(db, campaignId, auth.ownerId);
+      await requireCampaignDestination(campaign);
       const brief = campaign.briefJson;
       const start = new Date(`${campaign.startDate}T00:00:00+03:00`);
       const end = new Date(`${campaign.endDate}T00:00:00+03:00`);
@@ -1878,7 +1950,7 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
       }).where(eq(externalOperations.id, operationId));
       try {
         const result = await service.createPausedSalesCampaign(auth.organizationId, {
-          name: campaign.name, budgetMinor, start, end, creativeIds, pixelId,
+          name: campaign.name, budgetMinor, start, end, creativeIds, pixelId, destination: brief.destinationUrl,
           create: async (edge, callback) => {
             const current = await ownedCampaign(db, campaign.id, auth.ownerId);
             const grant = await activeApproval(db, campaign.id, version);
@@ -1905,6 +1977,7 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
       } catch (error) {
         if (!pending && Object.keys(resources).length === 0) {
           await db.delete(externalOperations).where(eq(externalOperations.id, operationId));
+          if (error instanceof ProviderReviewHold) throw new ApiError(error.message, error.code, 409);
           throw error;
         }
         await write("requires_reconciliation");
@@ -1971,7 +2044,7 @@ export async function buildApp({ config, db }: BuildAppOptions): Promise<{
           metadata: { operationId: operation.id, ...(active && { policyVersion: launchPolicy.version }) } });
         const result = await service.changePilotDelivery(auth.organizationId, {
           accountId: summary.data.accountId, campaignId: summary.data.resources.campaigns,
-          adSetId: summary.data.resources.adsets, ads, active, budgetMinor: expected.budgetMinor,
+          adSetId: summary.data.resources.adsets, ads, active, budgetMinor: expected.budgetMinor, destination: campaign.briefJson.destinationUrl,
           endTime: new Date(`${campaign.endDate}T00:00:00+03:00`).getTime(),
           beforeStart: async () => {
             await verifyApproval();
